@@ -94,7 +94,7 @@
   "filesystem_scope": {
     "normalize_paths_before_check": true,
     "reject_symlink_and_junction_escape": true,
-    "workspace_root": "C:\\Users\\your-name\\Documents\\ChatGPT\\Gemini-Computer-Use-MCP-V2",
+    "workspace_root": "%USERPROFILE%\\Documents\\ChatGPT\\Gemini-Computer-Use-MCP-V2",
     "mounted_read_write_roots": [
       "%USERPROFILE%\\Projects\\gemini_sandbox"
     ],
@@ -320,7 +320,7 @@
         "allowed_domains": []
       },
       "download_policy": {
-        "download_dir": "C:\\Users\\your-name\\Documents\\ChatGPT\\Gemini-Computer-Use-MCP-V2\\downloads",
+        "download_dir": "%USERPROFILE%\\Documents\\ChatGPT\\Gemini-Computer-Use-MCP-V2\\downloads",
         "max_file_size_mb": 50,
         "blocked_extensions": [
           ".exe",

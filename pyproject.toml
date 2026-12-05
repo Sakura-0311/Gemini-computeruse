@@ -1,6 +1,6 @@
 [project]
 name = "gemini-computer-use"
-version = "1.7.4"
+version = "1.7.5"
 description = "Windows Computer Use MCP on a dedicated loopback endpoint"
 requires-python = ">=3.13,<3.14"
 dependencies = [

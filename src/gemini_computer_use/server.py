@@ -38,9 +38,11 @@ MCP_TRANSPORT_IDLE_SECONDS = 300
 from .gemini_compat import google_compatibility, is_google_client
 from .full_access import FullAccess
 from .full_access_files import TEXT_BYTES
+from .endpoint import ENDPOINT
 from .image_encoding import DEFAULT_IMAGE_QUALITY, ScreenshotFormat
 from .input_devices import ActionRejected
 from .local_tools import PS_READ_OPERATIONS, powershell
+from .oauth import OAuthEndpoints, OAuthServer, resolve_public_mcp_url
 from .screen_marks import annotate_capture, ocr_marks, uia_marks
 from .state import CLIENT_CREDENTIALS, LocalState
 from .tool_profiles import REAL_TAB_PROFILE, ToolProfile
@@ -224,9 +226,12 @@ async def _record_connector_tool(ctx: ServerRequestContext, call_next: CallNext)
 class BearerGate:
     def __init__(self, app, google_app, token: str, hosts: list[str], origins: list[str],
                  close_desktop_transport, trace=None, connector_status=None, client_credentials=None,
-                 trace_tools=(), full_access: FullAccess | None = None, tab_bridge=None):
+                 trace_tools=(), full_access: FullAccess | None = None, tab_bridge=None,
+                 oauth: OAuthServer | None = None):
         self.app = app
         self.google_app = google_app
+        self.oauth = oauth
+        self.mcp_paths = oauth.endpoints.mcp_paths if oauth is not None else frozenset({"/mcp"})
         # The SDK's own idle expiry is a confirmed session termination, the same as an
         # explicit DELETE -- so this listener must release leases whether or not
         # trace_mcp_transport (off by default in production) is enabled. It is kept
@@ -250,6 +255,12 @@ class BearerGate:
         self.client_credentials = client_credentials
         self.client_sessions: dict[str, ClientScope] = {}
         self.hosts = {host.encode("ascii") for host in hosts}
+        oauth_hosts = set(self.hosts)
+        if oauth is not None:
+            public_netloc = oauth.endpoints.origin.split("://", 1)[-1]
+            if public_netloc:
+                oauth_hosts.add(public_netloc.encode("ascii"))
+        self.oauth_hosts = frozenset(oauth_hosts)
         self.origins = {origin.encode("ascii") for origin in origins}
         self.close_desktop_transport = close_desktop_transport
         self.trace = TransportTrace(trace, trace_tools) if trace is not None else None
@@ -268,6 +279,17 @@ class BearerGate:
 
     async def _http(self, scope, receive, send):
         headers = Headers(scope=scope)
+        if self.oauth is not None and self.oauth.handles_path(scope["path"]):
+            hosts = headers.getlist("host")
+            if len(hosts) > 1:
+                await Response(status_code=400)(scope, receive, send)
+                return
+            if not hosts or hosts[0].encode("latin-1") not in self.oauth_hosts:
+                await Response(status_code=421)(scope, receive, send)
+                return
+            await self.oauth.handle_http(scope, receive, send)
+            return
+
         values = headers.getlist("authorization")
         presented = values[0].encode("latin-1") if len(values) == 1 else b""
         if self.full_access is not None:
@@ -276,8 +298,15 @@ class BearerGate:
         else:
             client = self._named_client(presented) if self.client_credentials else None
             bearer_valid = client is not None if self.client_credentials else secrets.compare_digest(presented, self.expected)
+        if not bearer_valid and self.oauth is not None:
+            oauth_record = self.oauth.authenticate_bearer(presented)
+            if oauth_record is not None:
+                bearer_valid = True
+                client = self.full_access.principal() if self.full_access is not None else None
         google_client = is_google_client(headers)
         response, rejection = self._gate(scope["path"], headers, bearer_valid)
+        if response is None and scope["path"] != "/mcp" and scope["path"] in self.mcp_paths:
+            scope = {**scope, "path": "/mcp"}
         if response is None and client is not None:
             sessions = headers.getlist("mcp-session-id")
             if sessions and (len(sessions) != 1
@@ -340,10 +369,11 @@ class BearerGate:
         return wrapped
 
     def _gate(self, path: str, headers: Headers, bearer_valid: bool) -> tuple[Response | None, str | None]:
-        if path != "/mcp":
+        if path not in self.mcp_paths:
             return Response(status_code=404), "path"
         if not bearer_valid:
-            return Response(status_code=401, headers={"WWW-Authenticate": "Bearer"}), "bearer"
+            challenge = self.oauth.www_authenticate_header() if self.oauth is not None else "Bearer"
+            return Response(status_code=401, headers={"WWW-Authenticate": challenge}), "bearer"
         hosts = headers.getlist("host")
         origins = headers.getlist("origin")
         if len(hosts) > 1 or len(origins) > 1:
@@ -459,18 +489,27 @@ def image_result(data: bytes, metadata: dict, image_format: ScreenshotFormat = "
 
 
 
-def create_app(state: LocalState, controls: Controls, *, port: int, private_tab_bridge=None):
+def create_app(
+    state: LocalState,
+    controls: Controls,
+    *,
+    port: int,
+    private_tab_bridge=None,
+    public_url: str | None = None,
+    oauth_on_pending_code=None,
+    oauth_cimd_fetcher=None,
+):
     if private_tab_bridge is not None:
         from .__main__ import default_state_dir
 
         production = default_state_dir().resolve()
         folder = state.folder.resolve()
-        if port == 8001 or folder == production or folder.is_relative_to(production):
+        if port == ENDPOINT.bind_port or folder == production or folder.is_relative_to(production):
             raise ValueError("The tab fixture requires a private listener and independent state.")
         controls.tab_bridge = private_tab_bridge
     full_access = controls.full_access
-    if full_access is not None and (not controls.hotkey_registered or not 1024 <= port <= 65535 or port == 8001):
-        raise ValueError("Full access requires a private port and an active emergency hotkey.")
+    if full_access is not None and (not controls.hotkey_registered or not 1024 <= port <= 65535):
+        raise ValueError("Full access requires an active emergency hotkey and a valid MCP port.")
     profile = ToolProfile.load(state)
     if profile.name == REAL_TAB_PROFILE:
         from .tab_bridge import RealTabBridge
@@ -1363,7 +1402,7 @@ def create_app(state: LocalState, controls: Controls, *, port: int, private_tab_
         return {"stopped": True}
 
     profile.verify_registration()
-    hosts = [f"127.0.0.1:{port}", f"localhost:{port}"]
+    hosts = [f"{ENDPOINT.bind_host}:{port}"]
     origins = [f"http://{host}" for host in hosts] + state.list_setting("allowed_origins")
     if any("*" in origin or not origin.startswith(("https://", "http://")) for origin in origins):
         raise ValueError("allowed_origins requires exact HTTP or HTTPS origins")
@@ -1383,10 +1422,20 @@ def create_app(state: LocalState, controls: Controls, *, port: int, private_tab_
     traced_tools = {name for name in profile.catalog if enabled(name)} if trace is not None else set()
     if full_access is not None and trace is not None:
         traced_tools.update(("begin_desktop_session", "shell_run", "filesystem"))
+    resolved_public_url = resolve_public_mcp_url(explicit_url=public_url, state=state, port=port)
+    oauth = OAuthServer(
+        OAuthEndpoints.from_public_url(resolved_public_url),
+        state=state,
+        access_mode="full" if full_access is not None else "safe",
+        persist_tokens=(full_access is None),
+        cimd_fetcher=oauth_cimd_fetcher,
+        on_pending_code=oauth_on_pending_code,
+    )
     return BearerGate(
         transport, google_transport, state.token() if full_access is None else "", hosts, origins,
         controls.close_desktop_transport,
         trace=trace, connector_status=state.update_connector_status,
         client_credentials=state.client_token if state.config.get("require_distinct_client_credentials") is True else None,
         trace_tools=traced_tools, full_access=full_access, tab_bridge=controls.tab_bridge,
+        oauth=oauth,
     )

@@ -4,6 +4,7 @@ using System.IO;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Threading;
@@ -23,22 +24,28 @@ namespace GeminiMcpDesktop
     /// </summary>
     internal sealed class FullAccessController : IDisposable
     {
-        internal const int Port = 19451;
         private const int StopTimeoutMilliseconds = 12000;
         private const int ProbeTimeoutMilliseconds = 350;
 
         private readonly Dispatcher dispatcher;
         private readonly string root;
+        private readonly McpEndpointSettings endpoint;
         private readonly DispatcherTimer poll;
+        private readonly object tunnelSync = new object();
         private Process current;
+        private Process tunnelSupervisor;
         private bool disposed;
         private bool stopRequested;
         private bool everListened;
+        private bool exitCleanupPending;
+        private bool tunnelSupervisorAttempted;
 
         internal FullAccessController(Dispatcher dispatcher, string root)
         {
             this.dispatcher = dispatcher;
             this.root = root;
+            McpEndpointSettings loadedEndpoint;
+            endpoint = McpEndpoint.TryLoad(root, out loadedEndpoint) ? loadedEndpoint : null;
             poll = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(900) };
             poll.Tick += Sample;
         }
@@ -52,11 +59,23 @@ namespace GeminiMcpDesktop
         {
             get
             {
-                return root != null &&
+                McpEndpointSettings loadedEndpoint;
+                return endpoint != null && root != null && McpEndpoint.TryLoad(root, out loadedEndpoint) &&
                     File.Exists(Path.Combine(root, ".venv", "Scripts", "python.exe")) &&
                     File.Exists(Path.Combine(root, "src", "gemini_computer_use", "__main__.py")) &&
                     File.Exists(ShimPath);
             }
+        }
+
+        internal int Port { get { return endpoint == null ? 0 : endpoint.BindPort; } }
+        internal int TunnelPort { get { return endpoint == null ? 0 : endpoint.TunnelPort; } }
+        internal string LocalAddress
+        {
+            get { return endpoint == null ? "未配置" : endpoint.BindHost + ":" + Port.ToString(System.Globalization.CultureInfo.InvariantCulture); }
+        }
+        internal string TunnelDisplay
+        {
+            get { return endpoint == null ? "未配置" : "SSH · " + TunnelPort.ToString(System.Globalization.CultureInfo.InvariantCulture); }
         }
 
         private static string ShimPath
@@ -71,6 +90,11 @@ namespace GeminiMcpDesktop
         internal bool IsRunning
         {
             get { return Mode == FullAccessMode.Launching || Mode == FullAccessMode.Running || Mode == FullAccessMode.Stopping; }
+        }
+
+        internal bool IsPortListening
+        {
+            get { return PortInUse(); }
         }
 
         private static bool Elevated()
@@ -113,8 +137,7 @@ namespace GeminiMcpDesktop
             {
                 FileName = ShimPath,
                 Arguments = FullAccessShim.Argument + " \"" +
-                    Path.Combine(root, ".venv", "Scripts", "python.exe") + "\" -m gemini_computer_use serve --full-access --full-access-port " +
-                    Port.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                    Path.Combine(root, ".venv", "Scripts", "python.exe") + "\" -m gemini_computer_use serve --access-mode full",
                 WorkingDirectory = root,
                 // The shim allocates the visible console the backend requires and re-enables
                 // CTRL+C inside it; a piped or hidden console would fail the backend's gates.
@@ -155,6 +178,7 @@ namespace GeminiMcpDesktop
 
             stopRequested = false;
             everListened = false;
+            tunnelSupervisorAttempted = false;
             SetState(FullAccessMode.Launching, "");
             poll.Start();
         }
@@ -181,18 +205,30 @@ namespace GeminiMcpDesktop
                 var code = SafeExitCode();
                 current = null;
                 poll.Stop();
-                if (stopRequested)
-                    SetState(FullAccessMode.Idle, "");
-                else if (everListened)
-                    SetState(FullAccessMode.Faulted, "exited");
-                else
-                    SetState(FullAccessMode.Faulted, code == 2 ? "gates" : "exited");
+                if (exitCleanupPending)
+                    return;
+                exitCleanupPending = true;
+                var requested = stopRequested;
+                var listened = everListened;
+                var reason = requested ? "" : listened ? "exited" : code == 2 ? "gates" : "exited";
+                SetState(FullAccessMode.Stopping, "");
+                Task.Run((Action)delegate
+                {
+                    StopTunnelSupervisor();
+                    dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(delegate
+                    {
+                        exitCleanupPending = false;
+                        SetState(requested ? FullAccessMode.Idle : FullAccessMode.Faulted, reason);
+                    }));
+                });
                 return;
             }
 
             if (PortInUse())
             {
                 everListened = true;
+                if (!tunnelSupervisorAttempted)
+                    StartTunnelSupervisor();
                 if (Mode != FullAccessMode.Running && !stopRequested)
                     SetState(FullAccessMode.Running, "");
             }
@@ -204,13 +240,15 @@ namespace GeminiMcpDesktop
             catch (InvalidOperationException) { return -1; }
         }
 
-        private static bool PortInUse()
+        private bool PortInUse()
         {
+            if (endpoint == null)
+                return false;
             try
             {
                 using (var client = new TcpClient())
                 {
-                    var connect = client.ConnectAsync("127.0.0.1", Port);
+                    var connect = client.ConnectAsync(endpoint.BindHost, endpoint.BindPort);
                     if (!connect.Wait(ProbeTimeoutMilliseconds))
                         return false;
                     return client.Connected;
@@ -219,6 +257,100 @@ namespace GeminiMcpDesktop
             catch (AggregateException) { return false; }
             catch (SocketException) { return false; }
             catch (ObjectDisposedException) { return false; }
+        }
+
+        private void StartTunnelSupervisor()
+        {
+            if (endpoint == null || tunnelSupervisor != null || tunnelSupervisorAttempted || disposed)
+                return;
+            tunnelSupervisorAttempted = true;
+            var python = Path.Combine(root, ".venv", "Scripts", "python.exe");
+            var start = new ProcessStartInfo
+            {
+                FileName = python,
+                Arguments = "-u \"start-public.py\" --gui --tunnel-only --access-mode full",
+                WorkingDirectory = root,
+                CreateNoWindow = true,
+                UseShellExecute = false,
+                RedirectStandardInput = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                StandardOutputEncoding = Encoding.UTF8,
+            };
+            start.EnvironmentVariables["PYTHONUTF8"] = "1";
+            var process = new Process { StartInfo = start };
+            process.OutputDataReceived += delegate { };
+            process.ErrorDataReceived += delegate { };
+            try
+            {
+                if (!process.Start())
+                {
+                    process.Dispose();
+                    return;
+                }
+                lock (tunnelSync)
+                    tunnelSupervisor = process;
+                process.BeginOutputReadLine();
+                process.BeginErrorReadLine();
+            }
+            catch (Exception)
+            {
+                lock (tunnelSync)
+                {
+                    if (tunnelSupervisor == process)
+                        tunnelSupervisor = null;
+                }
+                try
+                {
+                    if (!process.HasExited)
+                    {
+                        try { process.StandardInput.WriteLine("STOP"); process.StandardInput.Flush(); }
+                        catch (IOException) { }
+                        catch (InvalidOperationException) { }
+                        if (!process.WaitForExit(3000))
+                            KillTree(process.Id);
+                    }
+                }
+                catch (InvalidOperationException) { }
+                catch (System.ComponentModel.Win32Exception) { }
+                finally { process.Dispose(); }
+            }
+        }
+
+        private void StopTunnelSupervisor()
+        {
+            Process process;
+            lock (tunnelSync)
+            {
+                process = tunnelSupervisor;
+                tunnelSupervisor = null;
+            }
+            if (process == null)
+                return;
+            try
+            {
+                if (!process.HasExited)
+                {
+                    try
+                    {
+                        process.StandardInput.WriteLine("STOP");
+                        process.StandardInput.Flush();
+                    }
+                    catch (IOException) { }
+                    catch (InvalidOperationException) { }
+                    try
+                    {
+                        if (!process.WaitForExit(StopTimeoutMilliseconds))
+                            KillTree(process.Id);
+                    }
+                    catch (InvalidOperationException) { }
+                    catch (System.ComponentModel.Win32Exception) { }
+                }
+            }
+            finally
+            {
+                process.Dispose();
+            }
         }
 
         internal Task StopAsync()
@@ -308,6 +440,7 @@ namespace GeminiMcpDesktop
             poll.Tick -= Sample;
             if (current != null && !stopRequested)
                 Task.Run(() => RequestStop(current));
+            Task.Run(new Action(StopTunnelSupervisor));
         }
 
         [DllImport("kernel32.dll")]

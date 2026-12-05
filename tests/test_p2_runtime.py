@@ -220,7 +220,7 @@ class RollbackTests(unittest.TestCase):
                 original_registry = b'{"version":1,"profiles":[]}'
                 registry.write_bytes(original_registry)
             with stage(root, listener) as (state, port):
-                self.assertEqual(inventory(state, port, "1.7.4"),
+                self.assertEqual(inventory(state, port, "1.7.5"),
                                  names | {"batch_actions", "browser_isolated_batch_actions",
                                                        "browser_isolated_request_handoff"})
                 self.assertEqual(state.token_path.read_bytes(), credential)
@@ -364,6 +364,28 @@ class SshWatchdogTests(unittest.TestCase):
             config.write_text(json.dumps(settings), encoding="utf-8")
             with self.assertRaisesRegex(launcher.LauncherError, "valid SSH account"):
                 launcher.load_gateway(state)
+
+    def test_full_access_public_probe_requires_unauthenticated_bearer_challenge(self):
+        launcher = self.launcher()
+        response = Mock(code=401, headers={"WWW-Authenticate": "Bearer"})
+        opener = Mock()
+        opener.open.return_value = response
+        with patch.multiple(launcher, build_opener=lambda *_args: opener, getproxies=lambda: {}):
+            self.assertTrue(launcher.gateway_is_ready("https://example.com/private/mcp", "full"))
+            request = opener.open.call_args.args[0]
+            self.assertEqual(request.get_method(), "GET")
+            self.assertFalse(request.has_header("Authorization"))
+            response.code = 502
+            self.assertFalse(launcher.gateway_is_ready("https://example.com/private/mcp", "full"))
+
+    def test_full_access_gui_tunnel_arguments_are_compatible(self):
+        launcher = self.launcher()
+        args = launcher.build_parser().parse_args([
+            "--gui", "--tunnel-only", "--access-mode", "full",
+        ])
+        self.assertTrue(args.gui)
+        self.assertTrue(args.tunnel_only)
+        self.assertEqual(args.access_mode, "full")
 
     def test_only_sustained_public_failure_with_ready_backend_requests_refresh(self):
         for results, healthy, cooldown, expected in (

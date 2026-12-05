@@ -2,7 +2,7 @@
 
 ## 完全访问 Phase 2（本地开发）
 
-用 Windows 非提权会话从本机可见的 Windows Console Host 窗口执行 `python -m gemini_computer_use serve --full-access --full-access-port 19451`，在本机确认启动。实例会排除这个控制台窗口。若要启动服务，请在 Windows 的默认终端设置中选择 Windows Console Host，伪控制台无法提供可用于排除的可见窗口句柄。完全访问实例使用全局单键 `Esc` 急停，会拦截其他应用中的 Esc；安全日常实例仍使用 `Ctrl+Alt+F11`。实例使用独立回环端口、独立状态目录和每次启动生成的单独凭据。凭据仅在内存中持有，并在监听前通过本机对话框交给操作者。远程 Gemini 接入可使用单独配置的 HTTPS 网关和专属转发，转发必须只指向该实例，并传递该实例的 Bearer 凭据。请为该实例建立专属转发入口。
+完全访问与安全日常共用本机 MCP 入口 `127.0.0.1:8001/mcp` 和现有 V2 SSH 转发 `127.0.0.1:18001 → 127.0.0.1:8001`。在桌面控制台切换模式并启动；直接在可见 Windows Console Host 中启动时可传 `--access-mode full`，或设置 `GEMINI_MCP_ACCESS_MODE=full`。默认模式为 `safe`。完全访问仍要求本机确认、非提权会话、每次启动生成的一次性 Bearer 凭据，并保留全局单键 `Esc` 急停。两个模式互斥，不再有 `19451` 服务或独立隧道。
 
 可选 `--full-access-settings` 指向独立 TOML 文件，支持隔离浏览器的 `browser_allowed_hosts`、`browser_headless`、`browser_channel`、`browser_upstream_proxy`、`allow_browser_visibility_override`，以及精确 HTTPS `allowed_origins` 和默认关闭的 `trace_mcp_transport`。本机启动确认后，模式、策略、启动设置和凭据在内存中锁定。磁盘配置变动在下次本机启动时生效。
 
@@ -12,7 +12,7 @@
 - Shell 继承当前非提权 Windows 令牌。普通用户和使用 UAC 筛选令牌的管理员账户均可启动。提权、UIAccess 和高完整性令牌会被拒绝。规则拦截显式格式化、原始磁盘、关机重启、提权和控制面路径。间接脚本仍具有同用户读写能力，因此磁盘控制面存在已接受的残留风险。实例凭据仅在内存持有。审计和传输追踪仅记录操作元数据，命令、输出和文件内容由经过认证的 MCP 响应交付。
 - `filesystem` 接受 `operation`、绝对 `path`，写入时提供 `text`，移动时提供绝对 `destination`。只有本机配置的 `data_roots` 内可以访问。支持列表、读取、创建或覆盖文本、创建目录、同卷移动和删除。删除文件或空目录须逐次本机确认。文本最多 256 KiB，二进制读取只返回元数据和 SHA-256 摘要。大二进制摘要覆盖前 256 KiB，并标记摘要范围。写入使用同目录暂存文件，落盘并关闭后复核目标身份，再通过同卷原子替换提交。支持 NTFS、exFAT 和 FAT32。可移动本地卷仅在 `data_roots` 显式授权盘符根目录或子目录后开放。UNC、设备路径、备用数据流、重解析点、硬链接及系统和控制面路径受保护。
 
-源码版本 1.7.4 提供 Windows 窗口控制和独立 Chromium，并可显式启用 Chrome 单标签页。MCP Streamable HTTP 默认监听 **http://127.0.0.1:8001/mcp**。
+源码版本 1.7.5 提供 Windows 窗口控制和独立 Chromium，并可显式启用 Chrome 单标签页。MCP Streamable HTTP 唯一监听 **http://127.0.0.1:8001/mcp**。`mcp-endpoint.json` 是本机监听、路径与 SSH 转发映射的单一配置源。
 
 Google 连接器收到的结构化数据以 JSON 文本返回。控制台分别显示公网隧道状态和最后一次通过鉴权的 Google 请求状态。HTTP 响应成功表示服务已发出响应，Gemini 最终能否使用其中的图片需在客户端核对。
 
@@ -170,11 +170,24 @@ P0-b 的独立客户端凭据模式默认为关闭。可在本机交互终端用
 
 已经启动本机版时可用 `tunnel.ps1` 单独管理 V2 SSH 隧道。`tunnel.ps1 -PlanOnly` 仅显示本机配置来源、回环映射和主机密钥验证方式。移机需要重新配置独立密钥和入口凭据。
 
-### 完全访问临时公网入口
+### 完全访问共用公网入口
 
-完全访问实例默认只监听本机 `127.0.0.1:19451`，不会随控制台自动建立公网隧道。先在桌面控制台切换到完全访问并启动独立实例，再在项目目录手动运行 `.\scripts\Start-FullAccessTunnel.ps1`。脚本复用 `.state/ssh-v2/gateway.json` 中的 SSH 主机、账户和域名设置，并在公网端只探测配置域名下的 `/full-access/mcp` 路径。云端连接地址格式为 `https://example.com/full-access/mcp`；实际域名从本机配置读取。请从完全访问弹窗复制本次生成的一次性 Bearer 凭据。使用完毕后直接按 `Ctrl+C` 关闭脚本窗口，入口随 SSH 隧道断开。
+详细模式切换、启停步骤、故障排查与两条手动验证命令见[完全访问与共用公网入口操作指南](docs/FULL_ACCESS_TUNNEL_GUIDE.md)。
+
+从零配置 DNS、Caddy、受限 VPS SSH 账户、本机 SSH 主机密钥 pin、`gateway.json` 和 DPAPI 保护的 MCP URL，请按[共用公网入口配置指南](docs/SHARED_PUBLIC_TUNNEL_SETUP.md)操作。若安全日常公网入口已可用，完全访问直接复用它，不需要添加第二条路由或公网地址。
+
+完全访问启动后复用既有 `18001 → 8001` V2 SSH 隧道。控制台每 5 秒发送一次不带凭据的 HTTPS 探测；仅收到 `401` 和 `WWW-Authenticate: Bearer` 时才显示公网入口已连接，并开放地址显示/复制。停止完全访问会关闭本次隧道监管器。云端连接地址从本机加密配置读取；请从授权弹窗复制本次的一次性 Bearer 凭据。
 
 公网启动器开启 TCP 保活，每 10 秒发送 SSH 保活，连续三次无响应时由 SSH 断开并重连。公网连续探测失败且本机服务仍健康时，启动器可单独重启 SSH 子进程。重连退避为 2–20 秒，探测触发的重启至少间隔 90 秒。
+
+### 标准 MCP OAuth 2.1 一键授权
+
+自 v1.7.5+ 起，单一入口 `127.0.0.1:8001/mcp`（及公网反代地址 `https://<domain>/<prefix>/mcp`）内置标准 MCP OAuth 2.1 授权服务，同时保留原有静态/一次性 Bearer Token 兜底兼容：
+
+1. 未认证请求返回 `HTTP 401` 与 `WWW-Authenticate: Bearer resource_metadata="...", scope="mcp:tools"`。
+2. 支持 RFC 9728（`/.well-known/oauth-protected-resource`）、RFC 8414（`/.well-known/oauth-authorization-server`）、RFC 7591 动态客户端注册（`/register`）、CIMD、PKCE（仅 `S256`）、Resource Indicators（RFC 8707）与 `iss` 参数（RFC 9207）。
+3. 授权确认页（`/authorize`）强制要求用户显式批准并输入 **6 位一次性验证码**，防止公网链接泄露后被远程静默同意。完全访问模式的验证码显示在可见服务控制台；安全日常模式通过桌面 UI 启动时，验证码保存在本机 `.state/oauth-pending.json` 的 `local_code` 字段，有效期 300 秒。
+4. `safe` 模式下 `refresh_token` 经 DPAPI 加密持久化并支持轮换；`full` 模式下所有 OAuth Token 仅驻留内存，重启即失效。
 
 ## 鸣谢
 

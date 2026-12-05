@@ -53,7 +53,7 @@ approval_scopes.filesystem = false
 
 # Optional exact paths also listed in the frozen policy filesystem_scope.
 # [workspace_mounts]
-# scratch = 'C:\Users\your-name\Projects\gemini_sandbox'
+# scratch = '%USERPROFILE%\Projects\gemini_sandbox'
 
 # Full-access startup settings belong in a separate TOML passed to
 # --full-access-settings. Put these keys at the TOML top level.

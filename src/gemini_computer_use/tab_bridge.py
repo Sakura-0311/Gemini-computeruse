@@ -12,6 +12,7 @@ import time
 from urllib.parse import urlsplit
 
 from .browser import BrowserError, _hostname
+from .endpoint import ENDPOINT
 from .policy_loader import redact_text
 from .tab_leases import TabError, TabLeases, physical_point
 
@@ -128,7 +129,7 @@ class PrivateTabBridge:
     def __init__(self, origin, title, *, browser="chrome"):
         parsed = urlsplit(origin)
         if (parsed.scheme != "http" or parsed.hostname != "127.0.0.1" or not parsed.port
-                or parsed.port == 8001 or origin != f"http://127.0.0.1:{parsed.port}"
+                or parsed.port == ENDPOINT.bind_port or origin != f"http://{ENDPOINT.bind_host}:{parsed.port}"
                 or not re.fullmatch(r"Gemini Tab Fixture [a-f0-9]{24}", title)):
             raise ValueError("Phase 2A requires a dedicated loopback fixture and unique title.")
         self.origin, self.title = origin, title

@@ -480,7 +480,7 @@
                                 </Grid.ColumnDefinitions>
                                 <StackPanel VerticalAlignment="Center">
                                     <TextBlock x:Name="LocalLabel" Text="本机服务" FontSize="13" FontWeight="SemiBold"/>
-                                    <TextBlock x:Name="LocalAddress" Text="127.0.0.1:8001"
+                                    <TextBlock x:Name="LocalAddress" Text="本机 MCP"
                                                FontFamily="Cascadia Mono, Consolas, Segoe UI" Typography.NumeralAlignment="Tabular"
                                                FontSize="11" Foreground="{StaticResource Muted}" Margin="0,3,0,0"/>
                                 </StackPanel>
@@ -508,7 +508,7 @@
                                 </Grid.ColumnDefinitions>
                                 <StackPanel VerticalAlignment="Center">
                                     <TextBlock x:Name="TunnelLabel" Text="公网隧道" FontSize="13" FontWeight="SemiBold"/>
-                                    <TextBlock x:Name="TunnelAddress" Text="SSH · 18001"
+                                    <TextBlock x:Name="TunnelAddress" Text="共用 V2 隧道"
                                                FontFamily="Cascadia Mono, Consolas, Segoe UI" Typography.NumeralAlignment="Tabular"
                                                FontSize="11" Foreground="{StaticResource Muted}" Margin="0,3,0,0"/>
                                 </StackPanel>

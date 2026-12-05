@@ -95,8 +95,10 @@ namespace GeminiMcpDesktop
         {
             get
             {
-                return Root != null &&
+                McpEndpointSettings endpoint;
+                return Root != null && McpEndpoint.TryLoad(Root, out endpoint) &&
                     File.Exists(Path.Combine(Root, "start-public.py")) &&
+                    File.Exists(Path.Combine(Root, "mcp-endpoint.json")) &&
                     File.Exists(Path.Combine(Root, ".venv", "Scripts", "python.exe")) &&
                     File.Exists(StatePath("gateway.json")) &&
                     File.Exists(StatePath("known_hosts")) &&
@@ -117,6 +119,7 @@ namespace GeminiMcpDesktop
         {
             return Directory.Exists(directory) &&
                 File.Exists(Path.Combine(directory, "start-public.py")) &&
+                    File.Exists(Path.Combine(directory, "mcp-endpoint.json")) &&
                 File.Exists(Path.Combine(directory, "src", "gemini_computer_use", "__main__.py"));
         }
 
@@ -529,12 +532,15 @@ namespace GeminiMcpDesktop
                         Array.Exists(payload, octet => octet <= 32 || octet >= 127))
                         throw new FormatException();
                     var value = Encoding.ASCII.GetString(payload);
+                    McpEndpointSettings endpoint;
+                    if (!McpEndpoint.TryLoad(Root, out endpoint))
+                        throw new FormatException();
                     Uri parsed;
                     if (!value.StartsWith(origin + "/", StringComparison.Ordinal) ||
                         value.IndexOfAny(new[] { '\\', '#', '?' }) >= 0 ||
                         !Uri.TryCreate(value, UriKind.Absolute, out parsed) ||
                         parsed.UserInfo.Length != 0 || parsed.AbsolutePath.Length <= 1 ||
-                        !parsed.AbsolutePath.EndsWith("/mcp", StringComparison.Ordinal))
+                        !parsed.AbsolutePath.EndsWith(endpoint.Path, StringComparison.Ordinal))
                         throw new FormatException();
                     return value;
                 }

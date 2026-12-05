@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Automation.Peers;
@@ -128,9 +130,11 @@ namespace GeminiMcpDesktop
         private readonly Window window;
         private readonly RuntimeController runtime;
         private readonly FullAccessController fullAccess;
+        private readonly FullAccessTunnelMonitor fullAccessTunnelMonitor;
         private readonly RouteDrawing route;
         private readonly DispatcherTimer feedbackTimer;
         private readonly DispatcherTimer connectorTimer;
+        private readonly DispatcherTimer fullAccessTunnelTimer;
         private readonly Button action;
         private readonly Button control;
         private readonly Button reveal;
@@ -180,12 +184,16 @@ namespace GeminiMcpDesktop
         private bool? arrangedWide;
         private bool closing;
         private bool closeApproved;
+        private FullAccessTunnelState fullAccessTunnelStatus = FullAccessTunnelState.Unconfigured;
+        private string fullAccessPublicAddress;
+        private int fullAccessProbeInProgress;
 
         internal DesktopView(Window window)
         {
             this.window = window;
             runtime = new RuntimeController(window.Dispatcher);
             fullAccess = new FullAccessController(window.Dispatcher, runtime.Root);
+            fullAccessTunnelMonitor = new FullAccessTunnelMonitor();
             action = Find<Button>("ActionButton");
             control = Find<Button>("ControlButton");
             reveal = Find<Button>("RevealButton");
@@ -241,6 +249,8 @@ namespace GeminiMcpDesktop
             feedbackTimer.Tick += delegate { ResetCopyFeedback(); };
             connectorTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
             connectorTimer.Tick += delegate { UpdateConnectorStatus(); };
+            fullAccessTunnelTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
+            fullAccessTunnelTimer.Tick += ProbeFullAccessTunnel;
 
             InitializeApprovalScopes();
             LoadMode();
@@ -273,6 +283,7 @@ namespace GeminiMcpDesktop
             {
                 feedbackTimer.Stop();
                 connectorTimer.Stop();
+                fullAccessTunnelTimer.Stop();
                 if (breathingActive)
                     breathing.Stop(statusDot);
                 route.Dispose();
@@ -304,7 +315,7 @@ namespace GeminiMcpDesktop
             get
             {
                 return runtime.Mode != LauncherMode.Idle && runtime.Mode != LauncherMode.Faulted ||
-                    fullAccess.IsRunning;
+                    fullAccess.IsRunning || (FullAccess && fullAccess.IsPortListening);
             }
         }
 
@@ -395,23 +406,28 @@ namespace GeminiMcpDesktop
             Find<TextBlock>("HeaderModeText").Foreground = Paint.Brush(full ? "#8A4A12" : "#28503F");
             Find<TextBlock>("HeroModeText").Text = full ? "完全访问 · 开发排障" : "安全日常";
             Find<TextBlock>("HeroModeText").Foreground = Paint.Brush(full ? "#FFD9A0" : "#CFE3D4");
-            Find<TextBlock>("HeroTitle").Text = full ? "完全访问实例" : "连接你的电脑";
+            Find<TextBlock>("HeroTitle").Text = full ? "完全访问模式" : "连接你的电脑";
             Find<Border>("FullAccessNotice").Visibility = full ? Visibility.Visible : Visibility.Collapsed;
             Find<TextBlock>("SafeModeLabel").Foreground = full ? Muted : Paint.Brush("#1E322B");
             Find<TextBlock>("FullModeLabel").Foreground = full ? Paint.Brush("#5A2E0C") : Muted;
             Find<TextBlock>("SafeModeLabel").FontWeight = full ? FontWeights.Normal : FontWeights.SemiBold;
             Find<TextBlock>("FullModeLabel").FontWeight = full ? FontWeights.SemiBold : FontWeights.Normal;
             Find<TextBlock>("ModeDescription").Text = full
-                ? "完全访问：开发/排障用的独立实例。完整 PowerShell 与窗口控制；文件操作限于 data_roots，默认未配置。"
+                ? "完全访问：开发/排障用的高权限模式。共用本机服务与公网隧道；完整 PowerShell 与窗口控制，文件操作限于 data_roots。"
                 : "安全日常：受控桌面与浏览器自动化、隔离工作区与固定诊断。";
-            Find<TextBlock>("LocalLabel").Text = full ? "独立实例" : "本机服务";
-            Find<TextBlock>("LocalAddress").Text = full ? "127.0.0.1:" + FullAccessController.Port : "127.0.0.1:8001";
-            Find<TextBlock>("TunnelLabel").Text = full ? "公网入口" : "公网隧道";
-            Find<TextBlock>("TunnelAddress").Text = full ? "未配置" : "SSH · 18001";
+            Find<TextBlock>("LocalLabel").Text = "本机服务";
+            Find<TextBlock>("LocalAddress").Text = fullAccess.LocalAddress;
+            Find<TextBlock>("TunnelLabel").Text = "公网隧道";
+            Find<TextBlock>("TunnelAddress").Text = fullAccess.TunnelDisplay;
             Find<TextBlock>("AddressHint").Text = full
-                ? "完全访问实例不提供公网 MCP 地址。"
+                ? "共用 HTTPS 入口将在完全访问启动后检查。"
                 : "将此地址粘贴到 Gemini 的 MCP 配置。";
-            Find<TextBlock>("AddressMask").Text = full ? "此模式无公网地址" : "地址已隐藏";
+            Find<TextBlock>("AddressMask").Text = "地址已隐藏";
+
+            fullAccessTunnelTimer.Stop();
+            fullAccessTunnelStatus = runtime.HasUrl
+                ? FullAccessTunnelState.Disconnected : FullAccessTunnelState.Unconfigured;
+            fullAccessPublicAddress = null;
 
             AnimateThumb(full, animate);
             route.ShowMode(full);
@@ -645,7 +661,17 @@ namespace GeminiMcpDesktop
 
             try
             {
-                address.Text = runtime.ReadPublicUrl();
+                if (FullAccess)
+                {
+                    if (fullAccessTunnelStatus != FullAccessTunnelState.Connected ||
+                        String.IsNullOrEmpty(fullAccessPublicAddress))
+                        throw new InvalidOperationException("尚未检测到可用的完全访问公网入口。");
+                    address.Text = fullAccessPublicAddress;
+                }
+                else
+                {
+                    address.Text = runtime.ReadPublicUrl();
+                }
                 revealed = true;
                 address.Visibility = Visibility.Visible;
                 Find<TextBlock>("AddressMask").Visibility = Visibility.Collapsed;
@@ -720,10 +746,22 @@ namespace GeminiMcpDesktop
         {
             try
             {
-                runtime.CopyPublicUrl();
+                if (FullAccess)
+                {
+                    if (fullAccessTunnelStatus != FullAccessTunnelState.Connected ||
+                        String.IsNullOrEmpty(fullAccessPublicAddress))
+                        throw new InvalidOperationException("尚未检测到可用的完全访问公网入口。");
+                    CopyAddressText(fullAccessPublicAddress);
+                }
+                else
+                {
+                    runtime.CopyPublicUrl();
+                }
                 Find<TextBlock>("CopyLabel").Text = "已复制";
                 Find<Path>("CopyIcon").Data = Geometry.Parse(CheckShape);
-                addressFeedback.Text = "已复制。可直接粘贴到 Gemini。";
+                addressFeedback.Text = FullAccess
+                    ? "已复制公网地址。连接器仍需本次启动生成的一次性 Bearer 凭据。"
+                    : "已复制。可直接粘贴到 Gemini。";
                 addressFeedback.Foreground = OnlineInk;
                 Notify(addressFeedback);
                 feedbackTimer.Stop();
@@ -878,6 +916,23 @@ namespace GeminiMcpDesktop
         private void UpdateFullAccessView()
         {
             var state = fullAccess.Mode;
+            var externalListener = state == FullAccessMode.Idle && fullAccess.IsPortListening;
+            if (state == FullAccessMode.Running)
+            {
+                if (!fullAccessTunnelTimer.IsEnabled)
+                {
+                    fullAccessTunnelStatus = FullAccessTunnelState.Checking;
+                    fullAccessTunnelTimer.Start();
+                    ProbeFullAccessTunnel(this, EventArgs.Empty);
+                }
+            }
+            else if (fullAccessTunnelTimer.IsEnabled)
+            {
+                fullAccessTunnelTimer.Stop();
+                fullAccessTunnelStatus = runtime.HasUrl
+                    ? FullAccessTunnelState.Disconnected : FullAccessTunnelState.Unconfigured;
+                fullAccessPublicAddress = null;
+            }
             string stateText;
             string detail;
             string badgeColor;
@@ -889,20 +944,37 @@ namespace GeminiMcpDesktop
                     stateText = "等待本机确认"; detail = "请在弹出的控制台窗口与本机对话框中完成确认。";
                     badgeColor = "#6E441A"; dotColor = "#FFC46B"; signal = 0.4; break;
                 case FullAccessMode.Running:
-                    stateText = "独立实例运行中"; detail = "完全访问实例已在本机回环端口运行，未发布到公网。";
+                    stateText = "完全访问运行中";
+                    detail = fullAccessTunnelStatus == FullAccessTunnelState.Connected
+                        ? "完全访问使用 " + fullAccess.LocalAddress + "；共用 HTTPS 入口已验证。"
+                        : fullAccessTunnelStatus == FullAccessTunnelState.Checking
+                            ? "完全访问使用 " + fullAccess.LocalAddress + "；正在检查共用 HTTPS 入口。"
+                            : fullAccessTunnelStatus == FullAccessTunnelState.Unconfigured
+                                ? "完全访问已在共用回环端口运行；公网状态尚未验证。"
+                                : "完全访问已在共用回环端口运行；共用 SSH 隧道当前未连通。";
                     badgeColor = "#7A4A16"; dotColor = "#FFE1B0"; signal = 1; break;
                 case FullAccessMode.Stopping:
-                    stateText = "正在结束"; detail = "正在结束完全访问独立实例。";
+                    stateText = "正在结束"; detail = "正在结束完全访问服务与它启动的隧道监管器。";
                     badgeColor = "#5A3A20"; dotColor = "#D9B48A"; signal = 0.15; break;
                 case FullAccessMode.Faulted:
                     stateText = "未能启动"; detail = ExplainFull(fullAccess.Reason);
                     badgeColor = "#6B2E1E"; dotColor = "#F1BBAB"; signal = 0; break;
                 default:
-                    stateText = "未运行";
-                    detail = fullAccess.CanStart
-                        ? "启动后会在可见控制台窗口中打开独立实例，并要求本机确认。"
-                        : "未找到本机 V2 环境。请在已部署的电脑上运行。";
-                    badgeColor = "#5E3717"; dotColor = "#D9B48A"; signal = 0; break;
+                    if (externalListener)
+                    {
+                        stateText = "本机服务占用中";
+                        detail = fullAccess.LocalAddress + " 已有 MCP 服务监听；当前控制台未启动此实例。";
+                        badgeColor = "#7A4A16"; dotColor = "#FFE1B0"; signal = 1;
+                    }
+                    else
+                    {
+                        stateText = "未运行";
+                        detail = fullAccess.CanStart
+                            ? "启动后会在可见控制台窗口中以完全访问模式运行，并要求本机确认。"
+                            : "未找到本机 V2 环境。请在已部署的电脑上运行。";
+                        badgeColor = "#5E3717"; dotColor = "#D9B48A"; signal = 0;
+                    }
+                    break;
             }
 
             heroState.Text = stateText;
@@ -911,30 +983,28 @@ namespace GeminiMcpDesktop
             dotTone.To(dotColor, animate: true);
 
             var local = Find<TextBlock>("LocalState");
-            local.Text = state == FullAccessMode.Running ? "运行中" :
+            local.Text = state == FullAccessMode.Running || externalListener ? "运行中" :
                 state == FullAccessMode.Launching ? "启动中" :
                 state == FullAccessMode.Stopping ? "停止中" :
                 state == FullAccessMode.Faulted ? "启动失败" : "未运行";
-            local.Foreground = state == FullAccessMode.Running ? AmberInk :
+            local.Foreground = state == FullAccessMode.Running || externalListener ? AmberInk :
                 state == FullAccessMode.Launching ? PendingInk :
                 state == FullAccessMode.Faulted ? ErrorInk : Muted;
 
-            var tunnel = Find<TextBlock>("TunnelState");
-            tunnel.Text = "未配置";
-            tunnel.Foreground = Muted;
+            UpdateFullAccessTunnelView();
 
-            var idle = state == FullAccessMode.Idle || state == FullAccessMode.Faulted;
+            var idle = (state == FullAccessMode.Idle || state == FullAccessMode.Faulted) && !externalListener;
             var actionLabel = state == FullAccessMode.Stopping ? "正在结束" :
-                idle ? "启动完全访问" : "结束独立实例";
+                externalListener ? "本机服务占用中" : idle ? "启动完全访问" : "结束完全访问";
             Find<TextBlock>("ActionLabel").Text = actionLabel;
             AutomationProperties.SetName(action, actionLabel);
             Find<Path>("ActionIcon").Data = Geometry.Parse(idle ? PlayShape : StopShape);
             actionBackground.To(idle ? "#FFC46B" : "#F3E3CB", animate: true);
-            action.IsEnabled = !closing && state != FullAccessMode.Stopping && (!idle || fullAccess.CanStart);
+            action.IsEnabled = !closing && !externalListener && state != FullAccessMode.Stopping && (!idle || fullAccess.CanStart);
 
             control.Visibility = Visibility.Collapsed;
             controlStatus.Visibility = Visibility.Collapsed;
-            connectorStatus.Text = "独立实例不经过本机连接器通道。";
+            connectorStatus.Text = "完全访问直接使用共用 MCP 服务地址。";
 
             if (lastFullMode != state)
             {
@@ -962,9 +1032,9 @@ namespace GeminiMcpDesktop
             if (running)
                 status.Text = "运行中不可切换模式。停止服务后可切换。";
             else if (FullAccess)
-                status.Text = "完全访问使用独立回环端口 " + FullAccessController.Port + " 与独立状态目录。";
+                status.Text = "完全访问与安全日常共用 " + fullAccess.LocalAddress + " 和 " + fullAccess.TunnelDisplay + "。";
             else
-                status.Text = "安全日常使用 127.0.0.1:8001 与现有公网隧道。";
+                status.Text = "安全日常使用 " + fullAccess.LocalAddress + " 与现有公网隧道。";
 
             scopeOnly.IsEnabled = !FullAccess && !running && runtime.Root != null && !closing;
             scopeChecks.IsEnabled = scopeOnly.IsEnabled && scopeOnly.IsChecked == true;
@@ -973,7 +1043,7 @@ namespace GeminiMcpDesktop
             if (FullAccess)
             {
                 scopeStatus.Foreground = Muted;
-                scopeStatus.Text = "完全访问实例使用独立启动设置与本机确认，不读取本机 config.toml 的权限范围。";
+                scopeStatus.Text = "完全访问使用独立启动设置与本机确认，不读取本机 config.toml 的权限范围。";
                 scopeStatusReplaced = true;
             }
             else if (scopeStatusReplaced)
@@ -988,17 +1058,129 @@ namespace GeminiMcpDesktop
 
         private void UpdateAddressControls()
         {
-            var available = !FullAccess && runtime.HasUrl;
+            var available = FullAccess
+                ? fullAccessTunnelStatus == FullAccessTunnelState.Connected &&
+                    !String.IsNullOrEmpty(fullAccessPublicAddress)
+                : runtime.HasUrl;
             reveal.IsEnabled = available;
             copy.IsEnabled = available;
-            if (FullAccess && revealed)
+            if (FullAccess && revealed && !available)
                 HideAddress();
             if (!feedbackTimer.IsEnabled)
             {
-                addressFeedback.Text = FullAccess
-                    ? "远程接入需为该实例另配独立 HTTPS 转发入口。"
-                    : runtime.HasUrl ? AddressNotice : "完成公网配置后即可获取地址。";
+                if (FullAccess)
+                {
+                    addressFeedback.Text = fullAccessTunnelStatus == FullAccessTunnelState.Connected
+                        ? "公网入口已验证。仍需使用本次完全访问启动时生成的一次性 Bearer 凭据。"
+                        : fullAccessTunnelStatus == FullAccessTunnelState.Checking
+                            ? "正在探测公网入口；按需隧道启动后会自动更新此状态。"
+                            : fullAccessTunnelStatus == FullAccessTunnelState.Unconfigured
+                                ? "未找到共用 SSH 入口配置。"
+                                : "尚未检测到共用 SSH 隧道；完全访问启动后会自动复用 V2 入口。";
+                }
+                else
+                {
+                    addressFeedback.Text = runtime.HasUrl ? AddressNotice : "完成公网配置后即可获取地址。";
+                }
                 addressFeedback.Foreground = Muted;
+            }
+        }
+
+        private void ProbeFullAccessTunnel(object sender, EventArgs e)
+        {
+            if (!FullAccess || closing || Interlocked.CompareExchange(ref fullAccessProbeInProgress, 1, 0) != 0)
+                return;
+
+            Task.Run(() =>
+            {
+                try { return fullAccessTunnelMonitor.Probe(runtime.ReadPublicUrl()); }
+                catch (InvalidOperationException)
+                {
+                    return new FullAccessTunnelProbeResult(FullAccessTunnelState.Unconfigured, null);
+                }
+            }).ContinueWith(task =>
+            {
+                var result = task.Status == TaskStatus.RanToCompletion
+                    ? task.Result
+                    : new FullAccessTunnelProbeResult(FullAccessTunnelState.Disconnected, null);
+
+                if (window.Dispatcher.HasShutdownStarted || window.Dispatcher.HasShutdownFinished)
+                {
+                    Interlocked.Exchange(ref fullAccessProbeInProgress, 0);
+                    return;
+                }
+
+                window.Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(delegate
+                {
+                    Interlocked.Exchange(ref fullAccessProbeInProgress, 0);
+                    if (closing || !FullAccess)
+                        return;
+
+                    fullAccessTunnelStatus = result.State;
+                    fullAccessPublicAddress = result.Address;
+                    if (revealed && fullAccessTunnelStatus != FullAccessTunnelState.Connected)
+                        HideAddress();
+                    UpdateFullAccessView();
+                    UpdateAddressControls();
+                }));
+            });
+        }
+
+        private void UpdateFullAccessTunnelView()
+        {
+            var tunnel = Find<TextBlock>("TunnelState");
+            var tunnelAddress = Find<TextBlock>("TunnelAddress");
+            var mask = Find<TextBlock>("AddressMask");
+            var hint = Find<TextBlock>("AddressHint");
+
+            switch (fullAccessTunnelStatus)
+            {
+                case FullAccessTunnelState.Connected:
+                    tunnel.Text = "已连接";
+                    tunnel.Foreground = OnlineInk;
+                    tunnelAddress.Text = "HTTPS · 共用 MCP 地址";
+                    mask.Text = "公网入口已验证";
+                    hint.Text = "共用 HTTPS 入口已验证，可显示或复制地址。";
+                    break;
+                case FullAccessTunnelState.Checking:
+                    tunnel.Text = "检查中";
+                    tunnel.Foreground = PendingInk;
+                    tunnelAddress.Text = "HTTPS · 共用 MCP 地址";
+                    mask.Text = "正在检查公网入口";
+                    hint.Text = "正在检查共用 HTTPS 入口。";
+                    break;
+                case FullAccessTunnelState.Unconfigured:
+                    tunnel.Text = "未配置";
+                    tunnel.Foreground = Muted;
+                    tunnelAddress.Text = "未配置";
+                    mask.Text = "尚未配置公网入口";
+                    hint.Text = "未找到共用 HTTPS 入口配置。";
+                    break;
+                default:
+                    tunnel.Text = "未连接";
+                    tunnel.Foreground = Muted;
+                    tunnelAddress.Text = "HTTPS · 共用 MCP 地址";
+                    mask.Text = "等待按需隧道";
+                    hint.Text = "完全访问启动后自动复用 V2 SSH 隧道；停止服务会关闭本次隧道监管器。";
+                    break;
+            }
+        }
+
+        private static void CopyAddressText(string value)
+        {
+            try
+            {
+                using (var privacyMarker = new System.IO.MemoryStream(new byte[] { 1 }))
+                {
+                    var data = new DataObject();
+                    data.SetData(DataFormats.UnicodeText, value, false);
+                    data.SetData("ExcludeClipboardContentFromMonitorProcessing", privacyMarker, false);
+                    Clipboard.SetDataObject(data, true);
+                }
+            }
+            catch (ExternalException error)
+            {
+                throw new InvalidOperationException("无法访问剪贴板，请重试。", error);
             }
         }
 
@@ -1067,33 +1249,33 @@ namespace GeminiMcpDesktop
             }
         }
 
-        private static string Explain(string reason)
+        private string Explain(string reason)
         {
             switch (reason)
             {
                 case "missing-config": return "未找到本机 V2 环境或公网配置。请在已部署的电脑上运行。";
-                case "port-busy": return "端口 8001 已被使用。关闭占用它的程序后再试。";
+                case "port-busy": return "端口 " + fullAccess.LocalAddress + " 已被使用。关闭占用它的程序后再试。";
                 case "already-running": return "已有 V2 启动器正在运行。请先停止它。";
                 case "backend-exited": return "本机 MCP 服务已退出。请重新启动。";
                 case "ssh-failed": return "未能连接公网隧道。请检查网络后重试。";
                 case "gateway-check": return "公网入口暂不可用。请检查网络或远端状态。";
-                case "backend-timeout": return "本机服务启动超时。请检查端口 8001 后重试。";
+                case "backend-timeout": return "本机服务启动超时。请检查 " + fullAccess.LocalAddress + " 后重试。";
                 case "job-failed": return "Windows 无法建立进程清理保护。请从桌面重新打开。";
                 case "shutdown-timeout": return "关停未在预计时间内确认。请关闭窗口后重试。";
                 default: return "MCP 未能启动。请检查本机配置后重试。";
             }
         }
 
-        private static string ExplainFull(string reason)
+        private string ExplainFull(string reason)
         {
             switch (reason)
             {
                 case "missing-config": return "未找到本机 V2 环境。请在已部署的电脑上运行。";
                 case "elevated": return "控制台以管理员身份运行，完全访问要求非提权会话。请以普通用户重新打开。";
-                case "port-busy": return "端口 " + FullAccessController.Port + " 已被占用。请关闭占用它的程序后再试。";
+                case "port-busy": return "端口 " + fullAccess.LocalAddress + " 已被占用。请先停止占用它的 MCP 服务。";
                 case "start-failed": return "未能打开控制台窗口。请检查系统后重试。";
                 case "gates": return "实例在启动前被拒绝。请确认 Windows 默认终端为 Windows Console Host，并在本机对话框中完成确认。";
-                case "exited": return "独立实例已退出。请查看控制台窗口中的提示后重试。";
+                case "exited": return "完全访问服务已退出。请查看控制台窗口中的提示后重试。";
                 default: return "完全访问实例未能启动。";
             }
         }

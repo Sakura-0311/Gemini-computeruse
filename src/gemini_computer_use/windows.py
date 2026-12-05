@@ -286,7 +286,7 @@ def _read_window(hwnd: int | None, *, include_minimized: bool = False) -> dict |
 
 
 def _eligible_window(hwnd: int) -> dict | None:
-    if not hwnd or _ancestor(hwnd, 2) != hwnd:  # GA_C:/Users/your-name/Documents/ChatGPT/Gemini-Computer-Use-MCP-V2
+    if not hwnd or _ancestor(hwnd, 2) != hwnd:  # GA_ROOT
         return None
     cloaked = _dword()
     if _dwm_attribute(hwnd, 14, ctypes.byref(cloaked), ctypes.sizeof(cloaked)) != 0 or cloaked.value:  # DWMWA_CLOAKED

@@ -1,8 +1,10 @@
 param([switch]$PlanOnly)
 $ErrorActionPreference = 'Stop'
 if ($PlanOnly) {
+    $endpoint = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'mcp-endpoint.json') -Raw | ConvertFrom-Json
+    $forward = '{0}:{1}:{2}:{3}' -f $endpoint.tunnel_host, $endpoint.tunnel_port, $endpoint.bind_host, $endpoint.bind_port
     [pscustomobject]@{
-        Forward = '127.0.0.1:18001:127.0.0.1:8001'
+        Forward = $forward
         HostKeyVerification = 'Strict ED25519'
         AccountSource = '.state/ssh-v2/gateway.json'
         Connects = $false

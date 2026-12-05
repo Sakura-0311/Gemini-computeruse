@@ -107,7 +107,7 @@ class StartupTests(TestCase):
               patch.object(launcher, "make_state_directory") as state,
               patch.object(launcher, "listen") as listener):
             with self.assertRaisesRegex(ValueError, "not confirmed locally"):
-                launcher.serve_full_access(19451, None)
+                launcher.serve_full_access(None)
             state.assert_not_called()
             listener.assert_not_called()
 
@@ -124,7 +124,7 @@ class StartupTests(TestCase):
               patch.object(launcher, "listen") as listener):
             hotkey.return_value.start.return_value = False
             with self.assertRaisesRegex(ValueError, "could not be registered"):
-                launcher.serve_full_access(19452, None)
+                launcher.serve_full_access(None)
             listener.assert_not_called()
             hotkey.return_value.close.assert_called_once()
             controls.return_value.shutdown.assert_called_once()
@@ -146,7 +146,7 @@ class StartupTests(TestCase):
               patch("builtins.print") as output):
             hotkey.return_value.start.return_value = True
             controls.return_value.stopped.is_set.return_value = False
-            self.assertEqual(launcher.serve_full_access(19453, None), 0)
+            self.assertEqual(launcher.serve_full_access(None), 0)
             self.assertEqual(hotkey.call_args.kwargs, {
                 "modifiers": 0x4000, "virtual_key": 0x1B,
                 "label": approval.FULL_ACCESS_STOP_HOTKEY_LABEL,
@@ -157,20 +157,18 @@ class StartupTests(TestCase):
             self.assertNotIn(activation.local_credential(), str(output.call_args_list))
             hotkey.call_args.args[0]()
             controls.return_value.stop.assert_called_once()
-            listener.assert_called_once_with(("127.0.0.1", 19453))
+            listener.assert_called_once_with(launcher.ENDPOINT.loopback)
             server.return_value.run.assert_called_once()
             hotkey.return_value.close.assert_called_once()
             controls.return_value.shutdown.assert_called_once()
 
-    def test_production_port_elevated_token_and_ambiguous_configuration_fail_closed(self):
+    def test_elevated_token_and_ambiguous_configuration_fail_closed(self):
         with patch.object(launcher, "listen") as listener:
-            with self.assertRaisesRegex(ValueError, "separate private"):
-                launcher.serve_full_access(8001, None)
             with (patch.object(launcher.sys.stdin, "isatty", return_value=True),
                   patch.object(launcher.sys.stdout, "isatty", return_value=True),
                   patch.object(launcher, "unelevated_operator", return_value=False)):
                 with self.assertRaisesRegex(ValueError, "unelevated"):
-                    launcher.serve_full_access(19452, None)
+                    launcher.serve_full_access(None)
             listener.assert_not_called()
         with TemporaryDirectory() as folder:
             root = Path(folder)
@@ -192,7 +190,7 @@ class StartupTests(TestCase):
               patch.object(launcher, "confirm") as confirm,
               patch.object(launcher, "listen") as listener):
             with self.assertRaisesRegex(ValueError, "visible Windows Console Host"):
-                launcher.serve_full_access(19452, None)
+                launcher.serve_full_access(None)
             confirm.assert_not_called()
             listener.assert_not_called()
 

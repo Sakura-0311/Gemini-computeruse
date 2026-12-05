@@ -1,4 +1,4 @@
-"""Start the local V2 backend and its independently pinned SSH tunnel."""
+"""Start a local MCP mode and its pinned V2 SSH tunnel."""
 
 import argparse
 import base64
@@ -20,13 +20,18 @@ import sys
 import threading
 import time
 from urllib.parse import urlsplit
+from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener, getproxies
 
 
-FORWARD = "127.0.0.1:18001:127.0.0.1:8001"
-LOOPBACK = ("127.0.0.1", 8001)
-TUNNEL_MUTEX = r"Local\GeminiComputerUseV2Tunnel"
 APP_DIRECTORY = Path(__file__).resolve().parent
+sys.path.insert(0, str(APP_DIRECTORY / "src"))
+from gemini_computer_use.endpoint import ENDPOINT
+
+
+FORWARD = ENDPOINT.forward
+LOOPBACK = ENDPOINT.loopback
+TUNNEL_MUTEX = r"Local\GeminiComputerUseV2Tunnel"
 _CONTROL_ACTIVITY = {"idle", "active", "pausing", "paused", "emergency"}
 _CONTROL_TARGET = re.compile(r"[a-z0-9][a-z0-9._ -]{0,59}\.exe", re.ASCII)
 _GUI_OUTPUT_LOCK = threading.Lock()
@@ -227,9 +232,10 @@ def port_is_open() -> bool:
 def backend_is_ready() -> bool:
     connection = HTTPConnection(*LOOPBACK, timeout=0.4)
     try:
-        connection.request("GET", "/mcp")
+        connection.request("GET", ENDPOINT.path)
         response = connection.getresponse()
-        return response.status == 401 and response.getheader("WWW-Authenticate") == "Bearer"
+        challenge = response.getheader("WWW-Authenticate") or ""
+        return response.status == 401 and (challenge == "Bearer" or challenge.startswith("Bearer "))
     except (OSError, HTTPException):
         return False
     finally:
@@ -237,14 +243,16 @@ def backend_is_ready() -> bool:
 
 
 def wait_for_backend(backend: subprocess.Popen | None, stop: threading.Event) -> None:
-    deadline = time.monotonic() + (15 if backend is not None else 1)
+    deadline = time.monotonic() + 15
     while not stop.is_set():
         if backend is not None and backend.poll() is not None:
             raise LauncherError("The local V2 service stopped before becoming ready.", "backend-exited")
         if backend_is_ready():
             return
         if time.monotonic() >= deadline:
-            raise LauncherError("The authenticated V2 listener is not ready on 127.0.0.1:8001.")
+            raise LauncherError(
+                f"The authenticated V2 listener is not ready on {ENDPOINT.bind_host}:{ENDPOINT.bind_port}."
+            )
         stop.wait(0.2)
 
 
@@ -272,7 +280,7 @@ def start_backend(gui: bool = False) -> subprocess.Popen:
     browser_path = APP_DIRECTORY / ".state" / "playwright"
     if browser_path.is_dir():
         env["PLAYWRIGHT_BROWSERS_PATH"] = str(browser_path)
-    command = [sys.executable, "-m", "gemini_computer_use", "serve"]
+    command = [sys.executable, "-m", "gemini_computer_use", "serve", "--access-mode", "safe"]
     options = {}
     if gui:
         command.append("--stop-on-stdin")
@@ -290,7 +298,7 @@ def observe_ssh_lines(process: subprocess.Popen, confirmed: threading.Event, gui
         return
     with process.stderr:
         for line in process.stderr:
-            if "remote forward success for: listen 127.0.0.1:18001" in line:
+            if f"remote forward success for: listen {ENDPOINT.tunnel_host}:{ENDPOINT.tunnel_port}" in line:
                 confirmed.set()
                 if not gui:
                     print("The V2 SSH gateway confirmed its loopback listener.", flush=True)
@@ -301,7 +309,27 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def gateway_is_ready(endpoint: str) -> bool:
+def gateway_is_ready(endpoint: str, access_mode: str = "safe") -> bool:
+    routes = [build_opener(ProxyHandler({}), NoRedirect)]
+    if getproxies().get("https"):
+        routes.append(build_opener(NoRedirect))
+    if access_mode == "full":
+        request = Request(endpoint, method="GET", headers={"Accept": "application/json"})
+        for opener in routes:
+            response = None
+            try:
+                response = opener.open(request, timeout=5)
+            except HTTPError as error:
+                response = error
+            except (OSError, HTTPException, ValueError):
+                continue
+            try:
+                if response.code == 401 and "Bearer" in response.headers.get("WWW-Authenticate", ""):
+                    return True
+            finally:
+                response.close()
+        return False
+
     version = "2026-07-28"
     payload = {
         "jsonrpc": "2.0", "id": 1, "method": "server/discover",
@@ -314,9 +342,6 @@ def gateway_is_ready(endpoint: str) -> bool:
         "Content-Type": "application/json", "Accept": "application/json, text/event-stream",
         "Mcp-Protocol-Version": version, "Mcp-Method": "server/discover",
     })
-    routes = [build_opener(ProxyHandler({}), NoRedirect)]
-    if getproxies().get("https"):
-        routes.append(build_opener(NoRedirect))
     for opener in routes:
         try:
             with opener.open(request, timeout=5) as response:
@@ -335,14 +360,14 @@ def gateway_is_ready(endpoint: str) -> bool:
     return False
 
 
-def observe_existing_service(endpoint: str, stop: threading.Event) -> None:
+def observe_existing_service(endpoint: str, stop: threading.Event, access_mode: str = "safe") -> None:
     """Show health for a separately supervised service without controlling it."""
     report(True, "external")
     previous = None
     while not stop.is_set():
         if not backend_is_ready():
             break
-        ready = gateway_is_ready(endpoint)
+        ready = gateway_is_ready(endpoint) if access_mode == "safe" else gateway_is_ready(endpoint, access_mode)
         if stop.is_set():
             break
         if ready != previous:
@@ -353,13 +378,13 @@ def observe_existing_service(endpoint: str, stop: threading.Event) -> None:
 
 def confirm_gateway(
     endpoint: str, ssh: subprocess.Popen, stop: threading.Event, attempt_done: threading.Event,
-    reconnect: threading.Event, refresh_allowed_at: float, *, gui: bool,
+    reconnect: threading.Event, refresh_allowed_at: float, *, gui: bool, access_mode: str = "safe",
 ) -> None:
     last_ready = None
     misses = 0
     first_miss = None
     while not stop.is_set() and not attempt_done.is_set() and ssh.poll() is None:
-        ready = gateway_is_ready(endpoint)
+        ready = gateway_is_ready(endpoint) if access_mode == "safe" else gateway_is_ready(endpoint, access_mode)
         if stop.is_set() or attempt_done.is_set() or ssh.poll() is not None:
             return
         if ready:
@@ -385,7 +410,7 @@ def confirm_gateway(
 
 def supervise_tunnel(
     gateway: Gateway, backend: subprocess.Popen | None, stop: threading.Event, endpoint: str | None = None,
-    *, initial_ssh: subprocess.Popen | None = None,
+    *, initial_ssh: subprocess.Popen | None = None, access_mode: str = "safe",
 ) -> None:
     gui = endpoint is not None
     if not gui:
@@ -424,9 +449,12 @@ def supervise_tunnel(
                     next_probe = time.monotonic() + 2
                 if endpoint is not None and confirmed.is_set() and not gateway_probe_started:
                     gateway_probe_started = True
+                    probe_options = {"gui": gui}
+                    if access_mode != "safe":
+                        probe_options["access_mode"] = access_mode
                     threading.Thread(
                         target=confirm_gateway, args=(endpoint, ssh, stop, attempt_done, reconnect, refresh_allowed_at),
-                        kwargs={"gui": gui}, daemon=True,
+                        kwargs=probe_options, daemon=True,
                     ).start()
                 if reconnect.is_set():
                     refresh_allowed_at = time.monotonic() + 90
@@ -485,16 +513,25 @@ def read_public_url(state_dir: Path, origin: str) -> str:
     return validate_public_url(value, origin)
 
 
-def main() -> int:
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--tunnel-only", action="store_true", help="Use an already-running local V2 service.")
     mode.add_argument("--plan-only", action="store_true", help="Show the local tunnel plan without starting anything.")
     mode.add_argument("--show-url", action="store_true", help="Show the protected owner-only URL in this terminal.")
-    mode.add_argument("--gui", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--gui", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--access-mode", choices=("safe", "full"), default="safe",
+                        help="Select the local service mode; full requires an already-running, locally confirmed service.")
+    return parser
+
+
+def main() -> int:
+    parser = build_parser()
     args = parser.parse_args()
+    if args.access_mode == "full" and not args.tunnel_only:
+        raise LauncherError("Full access must be started in its visible local console before attaching the V2 tunnel.")
     if args.plan_only:
-        print(f"V2 account and endpoint come from local .state/ssh-v2/gateway.json; {FORWARD}, pinned ED25519, no connection.")
+        print(f"V2 account and HTTPS origin come from local .state/ssh-v2/gateway.json; reverse forward {FORWARD}, pinned ED25519, no connection.")
         return 0
     if os.name != "nt":
         raise LauncherError("The public launcher requires Windows.")
@@ -526,14 +563,17 @@ def main() -> int:
             try:
                 if not args.tunnel_only and not stop.is_set():
                     if port_is_open():
-                        raise LauncherError("Stop the existing 8001 listener before using this launcher.", "port-busy")
+                        raise LauncherError(
+                            f"Stop the existing {ENDPOINT.bind_host}:{ENDPOINT.bind_port} listener before using this launcher.",
+                            "port-busy",
+                        )
                     backend = start_backend(args.gui)
                     if args.gui:
                         threading.Thread(target=observe_backend_activity, args=(backend,), daemon=True).start()
                 wait_for_backend(backend, stop)
                 if not stop.is_set():
                     report(args.gui, "local-ready")
-                    supervise_tunnel(gateway, backend, stop, endpoint)
+                    supervise_tunnel(gateway, backend, stop, endpoint, access_mode=args.access_mode)
             finally:
                 if stop.is_set():
                     report(args.gui, "stopping")
@@ -542,7 +582,7 @@ def main() -> int:
     except LauncherError as error:
         if not (args.gui and error.reason == "already-running" and backend_is_ready()):
             raise
-        observe_existing_service(endpoint, stop)
+        observe_existing_service(endpoint, stop, args.access_mode)
     report(args.gui, "stopped")
     return 0
 

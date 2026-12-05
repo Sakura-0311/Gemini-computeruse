@@ -15,6 +15,7 @@ import uvicorn
 from . import SERVER_NAME
 from .approval import FULL_ACCESS_STOP_HOTKEY_LABEL, STOP_HOTKEY_LABEL, StopHotkey, confirm
 from .core import Controls
+from .endpoint import ENDPOINT
 from .full_access import FullAccess, load_settings, make_state_directory
 from .local_policy import initialize_policy, service_policy_path
 from .server import create_app
@@ -23,14 +24,11 @@ from .windows import WindowsObserver, enable_per_monitor_dpi
 from .window_security import unelevated_operator
 
 
-ENDPOINT = ("127.0.0.1", 8001)
-
-
 def default_state_dir() -> Path:
     return Path(__file__).resolve().parents[2] / ".state"
 
 
-def listen(endpoint: tuple[str, int] = ENDPOINT) -> socket.socket:
+def listen(endpoint: tuple[str, int] = ENDPOINT.loopback) -> socket.socket:
     listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
         listener.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
@@ -69,20 +67,23 @@ def report_control_activity(controls: Controls) -> None:
         pass
 
 
+def default_access_mode() -> str:
+    value = os.environ.get("GEMINI_MCP_ACCESS_MODE", "safe").strip().lower()
+    return value if value in {"safe", "full"} else "safe"
+
+
 def show_full_access_credential(activation: FullAccess) -> bool:
     """Give the local operator the ephemeral credential without writing it to stdout."""
     message = ctypes.WinDLL("user32", use_last_error=True).MessageBoxW
     message.argtypes = (wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.UINT)
     message.restype = ctypes.c_int
-    text = "仅用于本次独立实例。请保存凭据后选择确定，取消则不启动。\n\n" + activation.local_credential()
+    text = "仅用于本次完全访问服务。请保存凭据后选择确定，取消则不启动。\n\n" + activation.local_credential()
     ok_cancel_default_cancel = 0x0001 | 0x0100
     topmost_information = 0x40000 | 0x0040
     return message(None, text, "Gemini-computeruse 本机凭据", ok_cancel_default_cancel | topmost_information) == 1
 
 
-def serve_full_access(port: int, settings_path: Path | None) -> int:
-    if not 1024 <= port <= 65535 or port == ENDPOINT[1]:
-        raise ValueError("Full access requires a separate private loopback port.")
+def serve_full_access(settings_path: Path | None) -> int:
     if not sys.stdin.isatty() or not sys.stdout.isatty() or not unelevated_operator():
         raise ValueError("Full access requires a local interactive, unelevated Windows operator.")
     observer = WindowsObserver()
@@ -94,7 +95,7 @@ def serve_full_access(port: int, settings_path: Path | None) -> int:
     settings_path = settings_path.resolve(strict=True) if settings_path is not None else None
     settings = load_settings(settings_path, default_state_dir())
     if not confirm("启动完全访问实例", "Gemini-computeruse",
-                   f"独立回环端口 {port} · 窗口控制 · 非提权 Shell · {len(settings['data_roots'])} 个文件数据根", "L3"):
+                   f"共享回环端口 {ENDPOINT.bind_host}:{ENDPOINT.bind_port} · 窗口控制 · 非提权 Shell · {len(settings['data_roots'])} 个文件数据根", "L3"):
         raise ValueError("Full access was not confirmed locally.")
     activation = FullAccess.issue(console_hwnd=console_hwnd, settings_path=settings_path)
     folder = make_state_directory(Path(os.environ["LOCALAPPDATA"]) / "GeminiComputerUse-FullAccess",
@@ -105,20 +106,20 @@ def serve_full_access(port: int, settings_path: Path | None) -> int:
         lambda: (controls.stop(), state.audit("local_hotkey_stop", "L0", "success", 0)),
         modifiers=0x4000, virtual_key=0x1B, label=FULL_ACCESS_STOP_HOTKEY_LABEL,
     )
-    endpoint = ("127.0.0.1", port)
+    endpoint = ENDPOINT.loopback
     try:
         controls.hotkey_registered = hotkey.start()
         if not controls.hotkey_registered:
             raise ValueError(f"Full access requires {hotkey.label}. The hotkey could not be registered.")
-        app = create_app(state, controls, port=port)
+        app = create_app(state, controls, port=ENDPOINT.bind_port)
         if not show_full_access_credential(activation) or controls.stopped.is_set():
             raise ValueError("Full access was cancelled before listening.")
         with listen(endpoint) as listener:
             controls.warm_capture()
             controls.warm_ocr()
-            print(f"{SERVER_NAME} · http://{endpoint[0]}:{port}/mcp · {hotkey.label}", flush=True)
+            print(f"{SERVER_NAME} · {ENDPOINT.local_url} · {hotkey.label}", flush=True)
             server = uvicorn.Server(uvicorn.Config(
-                app, host=endpoint[0], port=port, proxy_headers=False, access_log=False,
+                app, host=ENDPOINT.bind_host, port=ENDPOINT.bind_port, proxy_headers=False, access_log=False,
                 server_header=False, timeout_keep_alive=5, timeout_graceful_shutdown=8,
             ))
             server.run(sockets=[listener])
@@ -134,22 +135,22 @@ def main() -> int:
     parser.add_argument("command", choices=("serve", "doctor", "token", "client-token", "revoke-client"))
     parser.add_argument("--client", choices=CLIENT_CREDENTIALS)
     parser.add_argument("--stop-on-stdin", action="store_true", help=argparse.SUPPRESS)
-    parser.add_argument("--full-access", action="store_true")
-    parser.add_argument("--full-access-port", type=int)
+    parser.add_argument("--access-mode", choices=("safe", "full"),
+                        default=default_access_mode())
     parser.add_argument("--full-access-settings", type=Path)
     args = parser.parse_args()
-    if args.full_access:
-        if args.command != "serve" or args.full_access_port is None or args.client or args.stop_on_stdin:
-            parser.error("Full access requires local serve, a private port and no legacy launcher options.")
+    if args.access_mode == "full":
+        if args.command != "serve" or args.client or args.stop_on_stdin:
+            parser.error("Full access requires local serve and no legacy launcher options.")
         try:
-            return serve_full_access(args.full_access_port, args.full_access_settings)
+            return serve_full_access(args.full_access_settings)
         except (OSError, ValueError) as error:
             # OS/TOML errors can include local paths and raw user configuration.
             if type(error) is ValueError:
                 parser.error(str(error))
-            parser.error("The independent full-access instance could not start.")
-    if args.full_access_port is not None or args.full_access_settings is not None:
-        parser.error("Full-access settings require explicit local --full-access.")
+            parser.error("The Full Access mode could not start.")
+    if args.full_access_settings is not None:
+        parser.error("Full-access settings require --access-mode full.")
     if (args.command in {"client-token", "revoke-client"}) != (args.client is not None):
         parser.error("Use --client with client-token or revoke-client only.")
     state = LocalState(default_state_dir())
@@ -168,7 +169,7 @@ def main() -> int:
         except OSError:
             available = False
         result = {
-            "endpoint": "http://127.0.0.1:8001/mcp",
+            "endpoint": ENDPOINT.local_url,
             "port_available": available,
             "interactive_desktop": WindowsObserver().is_interactive(),
             "token_initialized": state.token_path.is_file(),
@@ -195,10 +196,10 @@ def main() -> int:
         try:
             controls.hotkey_registered = hotkey.start()
             status = STOP_HOTKEY_LABEL if controls.hotkey_registered else "unavailable (use Ctrl+C)"
-            print(f"{SERVER_NAME} · http://127.0.0.1:8001/mcp · emergency stop {status}", flush=True)
+            print(f"{SERVER_NAME} · {ENDPOINT.local_url} · emergency stop {status}", flush=True)
             server = uvicorn.Server(uvicorn.Config(
-                create_app(state, controls, port=ENDPOINT[1]),
-                host=ENDPOINT[0], port=ENDPOINT[1], proxy_headers=False, access_log=False,
+                create_app(state, controls, port=ENDPOINT.bind_port),
+                host=ENDPOINT.bind_host, port=ENDPOINT.bind_port, proxy_headers=False, access_log=False,
                 server_header=False, timeout_keep_alive=5, timeout_graceful_shutdown=8,
             ))
             if args.stop_on_stdin:

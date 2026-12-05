@@ -1,0 +1,7 @@
+{
+  "bind_host": "127.0.0.1",
+  "bind_port": 8001,
+  "tunnel_host": "127.0.0.1",
+  "tunnel_port": 18001,
+  "path": "/mcp"
+}
