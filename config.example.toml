@@ -1,0 +1,65 @@
+# Copy to .state/config.toml for local settings.
+# Both stateful MCP transport pools release idle sessions after 300 seconds.
+# The transport timeout is a server default, independent of desktop authorization.
+browser_allowed_hosts = []
+browser_headless = false
+# Allow the MCP start request to override browser_headless for one isolated session.
+allow_browser_visibility_override = false
+browser_channel = "bundled"
+# subprocess keeps the browser in a disposable child process; inline runs it in the worker.
+browser_host_mode = "subprocess"
+# Optional egress proxy for the isolated browser. Empty or absent means a direct
+# connection with local DNS checks. Set it to http://host:port when this machine
+# reaches the internet only through a proxy, including TUN clients whose resolver
+# answers with fake IPs: the upstream then resolves and connects, while the host
+# allowlist stays enforced locally. Only http://host:port is accepted.
+browser_upstream_proxy = ""
+tool_profile = "gemini_v1_full"
+# Explicit Chrome tab opt-in. The full profile above retains its existing tools.
+# tool_profile = "gemini_v1_real_tab"
+# real_tab_allowed_origins = ["https://portal.example.com"]
+# Routes apply only to isolated start with a URL and browser_run. Each exact
+# DNS host must already appear in browser_allowed_hosts. "real_tab" only suggests handoff.
+# browser_domain_routes = { "docs.example.com" = "docs_profile", "portal.example.com" = "real_tab" }
+tool_description_template = "gemini"
+enable_persistent_browser_profiles = false
+allowed_origins = []
+enable_powershell_diagnostics = false
+enable_workspace_deletion = false
+# Explorer context requires a named mount listed under mounted_read_only_roots in policy.json.
+enable_explorer_context = false
+enable_clipboard_tools = false
+enable_scoped_approvals = false
+require_distinct_client_credentials = false
+# Opt-in local JSONL correlation for MCP requests and session expiry. Read at startup.
+trace_mcp_transport = false
+# Keep interactive prompts by default. Set "scope_only" to use only the
+# approval_scopes selected at startup. Restart MCP for either setting to apply.
+approval_mode = "interactive"
+# Boolean map. Missing scopes are denied in scope_only mode. These scopes do
+# not enable optional tools or widen their allowed hosts or data roots.
+approval_scopes.window_grants = false
+approval_scopes.app_launch = false
+approval_scopes.clipboard_read = false
+approval_scopes.clipboard_write = false
+approval_scopes.destructive_delete = false
+approval_scopes.sensitive_actions = false
+approval_scopes.browser = false
+approval_scopes.shell = false
+approval_scopes.filesystem = false
+
+# download_directory = 'C:\path\to\Gemini-Computer-Use-MCP-V2\downloads'
+# tesseract_path = 'C:\Program Files\Tesseract-OCR\tesseract.exe'
+
+# Optional exact paths also listed in the frozen policy filesystem_scope.
+# [workspace_mounts]
+# scratch = 'C:\Users\your-name\Projects\gemini_sandbox'
+
+# Full-access startup settings belong in a separate TOML passed to
+# --full-access-settings. Put these keys at the TOML top level.
+# Explicit data roots may also name a removable local drive or its folder.
+# data_roots = ['D:\Projects', 'D:\Scratch']
+# shell_job_memory_mib = 1024
+# shell_process_limit = 16
+# shell_default_timeout_s = 30
+# shell_max_timeout_s = 180

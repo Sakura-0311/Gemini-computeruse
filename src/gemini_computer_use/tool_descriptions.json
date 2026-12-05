@@ -1,0 +1,254 @@
+{
+  "get_status": {
+    "group": "desktop_core",
+    "description": "Report whether V2 is ready, stopped, or attached to an interactive Windows desktop."
+  },
+  "select_foreground": {
+    "group": "desktop_core",
+    "description": "Bind the current foreground window to this task, requesting local approval when needed."
+  },
+  "list_windows": {
+    "group": "desktop_core",
+    "description": "List supported windows, including owner_window references for related windows when available."
+  },
+  "select_window": {
+    "group": "desktop_core",
+    "description": "Select a supported window. A full task grant covers later windows; background mode preserves foreground by default."
+  },
+  "focus_window": {
+    "group": "desktop_core",
+    "description": "Bring an approved window to the foreground and invalidate its previous screenshot. Observe again."
+  },
+  "end_desktop_session": {
+    "group": "desktop_core",
+    "description": "End a valid task owned by this caller, releasing its window leases and closing its isolated browser in one call. To close only the browser and keep the task, use browser_isolated_close."
+  },
+  "get_screen_state": {
+    "group": "desktop_core",
+    "description": "Describe the authorized foreground window and display geometry."
+  },
+  "observe_screen": {
+    "group": "desktop_core",
+    "description": "Capture just the approved window, with no accessibility tree.\n\nDefaults to the smaller encoded image (WebP or PNG) with a 1280px long edge.\nSet image_format=png for lossless output at the original capture size, or set max_edge to resize any format.\n\nA foreground screenshot has an observation token for pointer input. With allow_background and a background\nlease, Windows Graphics Capture can read an open, non-minimized window without focusing it. Those images\nare for observation only. Focus the window and get a fresh foreground image before pointer input.\nSet include_ocr=true to request local OCR. To OCR one part of the source capture, pass ocr_region as\n[left, top, right, bottom] in source capture pixels (capture_size). Right and bottom are exclusive.\nBackground OCR image coordinates use capture_size. Foreground OCR coordinates are physical screen pixels."
+  },
+  "inspect_ui": {
+    "group": "desktop_core",
+    "description": "Read the bounded accessibility tree, omitting offscreen controls by default."
+  },
+  "inspect_window_state": {
+    "group": "desktop_core",
+    "description": "Read visible accessibility and focus. Document text requires a complete bounded scan."
+  },
+  "observe_window": {
+    "group": "desktop_core",
+    "description": "Observe an authorized window. Request screenshot, accessibility state, or both.\n\nDefaults to both for a foreground window; a screenshot may still return if the accessibility read fails.\nWith a background lease, allow_background enables read-only observation of an open background window.\nRelated windows listed by list_windows have their own leases. Set include_ocr=true for same-image OCR.\nThe smaller WebP or PNG is returned by default with a 1280px long edge. Use image_format=png\nto return the original lossless capture. Use ocr_region in source capture pixels (capture_size).\nThe accessibility tree omits offscreen controls by default and supports a configurable max_depth.\nSet annotate=true for numbered visible controls. This can run OCR when no control can be marked,\nthen fall back to a visual grid if no text is found. Numbers only identify boxes in this observation."
+  },
+  "inspect_background_window": {
+    "group": "background_uia",
+    "description": "Read UI Automation controls from a background-approved, non-minimized window without focusing it."
+  },
+  "observe_compact": {
+    "group": "desktop_core",
+    "description": "Return a bounded visible UIA tree and a compact screenshot. Set include_screenshot=false for UIA text only, without a pointer observation token."
+  },
+  "fill_field": {
+    "group": "desktop_core",
+    "description": "Replace the exact non-password field's value and optionally press Enter. Paste changes the clipboard after approval."
+  },
+  "batch_actions": {
+    "group": "desktop_core",
+    "description": "Run at most eight approved steps within one foreground window lease. Use an exact selector for click_element or verify_action, wait_for for an expected title or selector, and read_window_ocr only as the last step. Stops on failure or local takeover. Inspect the receipt before repeating any action."
+  },
+  "interact_and_wait": {
+    "group": "desktop_core",
+    "description": "Run at most one scoped click or key action and verify an exact wait_name, wait_automation_id, or both. Verification stays inside the original leased foreground window and process. A separate popup needs its own lease."
+  },
+  "background_invoke": {
+    "group": "background_uia",
+    "description": "Invoke an approved UI Automation control directly; a recognized data deletion still requires confirmation."
+  },
+  "background_toggle": {
+    "group": "background_uia",
+    "description": "Toggle an approved UI Automation control; a recognized data deletion still requires confirmation."
+  },
+  "background_expand_collapse": {
+    "group": "background_uia",
+    "description": "Set the expansion state of a visible supported UI Automation control without focusing the window."
+  },
+  "background_set_value": {
+    "group": "background_uia",
+    "description": "Replace an approved non-password control's value without using keys or the clipboard."
+  },
+  "background_scroll": {
+    "group": "background_uia",
+    "description": "Scroll a supported container in the background-approved window without moving the pointer."
+  },
+  "focus_element": {
+    "group": "desktop_core",
+    "description": "Focus a visible enabled accessibility control identified in a fresh window state."
+  },
+  "find_element": {
+    "group": "desktop_core",
+    "description": "Find one visible, enabled control by exact UI Automation name or ID."
+  },
+  "read_window_ocr": {
+    "group": "desktop_core",
+    "description": "Read text in an authorized foreground window, optionally inside [left, top, right, bottom] source capture pixels. Pass a recent observation from the same lease to recognize that existing image; omit it to take a fresh capture."
+  },
+  "click_element": {
+    "group": "desktop_core",
+    "description": "Activate one visible, enabled UI Automation control using an exact selector, runtime_id, or element_ref from the current window lease. Supported controls use a native pattern. An optional observation binds legacy runtime IDs or references to a particular screenshot. Recognized user-data deletion requires local approval."
+  },
+  "click": {
+    "group": "desktop_core",
+    "description": "Click a point from a recent authorized screenshot; detected user-data deletion still requires local approval."
+  },
+  "paste_text": {
+    "group": "desktop_core",
+    "description": "Paste into the verified editable focus using a temporary private clipboard. Enter requires confirmed text readback."
+  },
+  "workspace_read": {
+    "group": "desktop_core",
+    "description": "Read bounded UTF-8 text from a named workspace mount with task-scoped authorization."
+  },
+  "browser_run": {
+    "group": "browser_isolated",
+    "description": "In a temporary isolated browser, open one approved HTTPS URL, read its accessibility snapshot, and close the browser. Requires an existing desktop session."
+  },
+  "workspace_write": {
+    "group": "desktop_core",
+    "description": "Create, replace, or append bounded UTF-8 text in a named local write mount. Requires a live desktop session and a local directory allowlist."
+  },
+  "drag": {
+    "group": "desktop_core",
+    "description": "Drag within one authorized window using physical screenshot points; dropping onto trash still requires approval."
+  },
+  "scroll": {
+    "group": "desktop_core",
+    "description": "Scroll the approved window vertically or horizontally. For targeted scrolling include a screenshot reference."
+  },
+  "type_text": {
+    "group": "desktop_core",
+    "description": "Type into a verified editable non-password field. Multiline is limited to verified Notepad editors."
+  },
+  "navigate_browser": {
+    "group": "desktop_core",
+    "description": "Open an HTTPS address through the verified address bar of the authorized foreground Chrome window.\n\nCustom window settings determine whether the address needs a separate confirmation. Full permission\nincludes navigation after the task's first local approval.\nUse this instead of Ctrl+L, type_text, and Enter for a URL. To verify loading, inspect the window afterward."
+  },
+  "press_keys": {
+    "group": "desktop_core",
+    "description": "Press a navigation key or supported app shortcut such as ctrl+f or shift+tab."
+  },
+  "verify_action": {
+    "group": "desktop_core",
+    "description": "Verify whether a UIA control with the specified exact name is visibly present."
+  },
+  "wait_until": {
+    "group": "desktop_core",
+    "description": "Wait briefly for an exact UIA name to be visible in the authorized window."
+  },
+  "launch_app": {
+    "group": "desktop_core",
+    "description": "Launch an installed Windows GUI app by its Start Menu name or executable name, such as chrome. A local approval may be required. For a new Chrome window, use the returned window reference with select_window, then call navigate_browser using the window lease."
+  },
+  "set_window_state": {
+    "group": "desktop_core",
+    "description": "Confirm a window-state change for the authorized foreground window."
+  },
+  "browser_isolated_start": {
+    "group": "browser_isolated",
+    "description": "Start isolated Chromium and authorize the configured MCP task scope. Optionally supply url for initial HTTPS navigation, and include_snapshot=true with url for a compact snapshot_id and elements. If the combined start fails, it releases the browser and any task created by the call. Visibility uses the local default unless local settings permit a per-session override."
+  },
+  "browser_isolated_navigate": {
+    "group": "browser_isolated",
+    "description": "Navigate within the configured isolated-browser authorization scope. Use include_snapshot=true to return a fresh snapshot with its tree and element references. Compatible with return_delta. If the response includes snapshot_error, request a snapshot separately."
+  },
+  "browser_isolated_snapshot": {
+    "group": "browser_isolated",
+    "description": "Read the authorized page, optionally waiting for 500ms of quiet and including redacted console errors."
+  },
+  "browser_isolated_screenshot": {
+    "group": "browser_isolated",
+    "description": "Capture the content viewport of the authorized isolated browser."
+  },
+  "browser_isolated_click": {
+    "group": "browser_isolated",
+    "description": "Click a unique role-and-name element, or a snapshot_id with element_ref; detected webpage data deletion still requires local approval."
+  },
+  "browser_isolated_type": {
+    "group": "browser_isolated",
+    "description": "Fill a labeled non-password field, or a snapshot_id with element_ref, under the task's MCP authorization scope."
+  },
+  "browser_isolated_batch_actions": {
+    "group": "browser_isolated",
+    "description": "Run up to eight deterministic isolated-browser steps. Navigate requires url. Omit snapshot_id for batches without element_ref. Navigation invalidates the input references for the rest of the batch, including after a snapshot step. Use the returned snapshot in a new call. The batch stops at the first failure or unknown outcome and never retries writes."
+  },
+  "browser_isolated_request_handoff": {
+    "group": "browser_isolated",
+    "description": "Pause scripted control so the operator can finish a sign-in or captcha, then resume with a fresh snapshot."
+  },
+  "browser_isolated_scroll": {
+    "group": "browser_isolated",
+    "description": "Perform a bounded scroll within the isolated browser."
+  },
+  "browser_isolated_download": {
+    "group": "browser_isolated",
+    "description": "Download an allowed HTTPS URL to the locally configured V2 download directory."
+  },
+  "browser_isolated_close": {
+    "group": "browser_isolated",
+    "description": "Close and clean up the isolated browser session under the task's authorization scope."
+  },
+  "list_workspace_files": {
+    "group": "system_power",
+    "description": "List names in the dedicated V2 file workspace."
+  },
+  "read_workspace_file": {
+    "group": "system_power",
+    "description": "Read a UTF-8 file under the configured MCP task authorization scope."
+  },
+  "create_workspace_file": {
+    "group": "system_power",
+    "description": "Create a new UTF-8 file in the V2 workspace under the configured task scope."
+  },
+  "move_workspace_file": {
+    "group": "system_power",
+    "description": "Rename a file within the V2 workspace under the configured task scope, without overwriting."
+  },
+  "run_powershell": {
+    "group": "system_power",
+    "description": "Run a fixed diagnostic. Process or service status requires a task with diagnostics permission. If scoped approvals are enabled, each fixed PowerShell diagnostic has its own local approval for up to five minutes. Workspace removal, if enabled, always requires one-time local approval."
+  },
+  "get_audit_log": {
+    "group": "desktop_core",
+    "description": "Read recent audit records without arguments, screenshots, window titles or credentials."
+  },
+  "emergency_stop": {
+    "group": "desktop_core",
+    "description": "Stop V2 control. Local process restart is required before any further actions."
+  },
+  "read_clipboard": {
+    "group": "system_power",
+    "description": "Read bounded, redacted Unicode text after one-time local approval for an authorized foreground window."
+  },
+  "write_clipboard": {
+    "group": "system_power",
+    "description": "Replace clipboard contents with bounded Unicode text after one-time local approval."
+  },
+  "browser_real_tab_bind": {
+    "group": "browser_real_tab",
+    "description": "Offer one short Chrome tab lease for an approved Chrome window, task and configured HTTPS origin. The local user must click the extension and enter the one-time pairing code."
+  },
+  "browser_real_tab_snapshot": {
+    "group": "browser_real_tab",
+    "description": "Read bounded redacted button references in the locally paired top-level Chrome tab. After finishing a native dialog manually, set resume=true to revalidate the page."
+  },
+  "browser_real_tab_click": {
+    "group": "browser_real_tab",
+    "description": "Click one approved button reference from a fresh snapshot in the paired foreground Chrome tab. Use human interaction for authentication, protected dialogs and security challenges."
+  },
+  "browser_real_tab_release": {
+    "group": "browser_real_tab",
+    "description": "Revoke the tab lease and its references while leaving the Chrome window and tab open."
+  }
+}

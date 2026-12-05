@@ -1,0 +1,33 @@
+[project]
+name = "gemini-computer-use"
+version = "1.7.4"
+description = "Windows Computer Use MCP on a dedicated loopback endpoint"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "comtypes==1.5.0",
+    "mcp==2.3.0",
+    "pillow==13.0.0",
+    "uvicorn==0.54.0",
+    "winrt-runtime>=3.1.0; sys_platform == 'win32'",
+    "winrt-Windows.Foundation; sys_platform == 'win32'",
+    "winrt-Windows.Globalization; sys_platform == 'win32'",
+    "winrt-Windows.Graphics.Imaging; sys_platform == 'win32'",
+    "winrt-Windows.Media.Ocr; sys_platform == 'win32'",
+    "winrt-Windows.Storage.Streams; sys_platform == 'win32'",
+]
+
+[project.optional-dependencies]
+browser = ["playwright==1.65.2"]
+ocr = ["rapidocr==3.10.0", "onnxruntime==1.32.0"]
+capture = [
+    "windows-capture==2.0.1; sys_platform == 'win32' and platform_machine == 'AMD64'",
+    "opencv-python-headless==5.1.0.95; sys_platform == 'win32' and platform_machine == 'AMD64'",
+]
+
+[tool.uv]
+package = false
+# Windows Capture imports cv2, which RapidOCR already supplies through the headless wheel.
+# New capture code uses Pillow for PNGs. Keep exactly one wheel providing cv2.
+exclude-dependencies = [
+    { package = { name = "windows-capture", version = "2.0.1" }, dependencies = ["opencv-python"] },
+]

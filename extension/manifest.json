@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "Gemini MCP Tab Fixture",
+  "version": "0.1.0",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAud+h6uSDO0kkbam/suogqdPlbRze35z2U+X7erGWorDRRfVodmQBKEO90NdTZSm6XP+L6ZHJIXc6q8/HsreY1sw2PFyDsrOiUsS0T1bT6ILX1fVqueMMgoJhU7gFNyvAy2b65SdJCh3h9nTcCY4ivPdHvAxNk19QCONz/C5fkSN9plzB04gVDfoEYc9pg4RzHisF114+FQqiJIc127dYjCgGfBVQIg2t0P9/2jbDL59sLqDyVjpgyCyxAeXPHTTS58WhbAaZ1U+PnRwXNMVszuSgyeL2st18kZHfa9bImM5dUZ0KpGsQXZZL0bd6g4Up2XQ2KgvI/xEhLlm9vCi8IQIDAQAB",
+  "minimum_chrome_version": "120",
+  "permissions": ["tabs", "scripting", "nativeMessaging", "storage", "alarms"],
+  "host_permissions": ["https://*/*", "http://127.0.0.1/*"],
+  "background": {"service_worker": "service_worker.js"},
+  "action": {"default_popup": "pair.html"}
+}

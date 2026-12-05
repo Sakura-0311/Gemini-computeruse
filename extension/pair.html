@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Gemini MCP tab bridge</title>
+<style>
+  body { font: 13px/1.5 system-ui, sans-serif; margin: 12px; min-width: 260px; color: #1b1b1f; }
+  h1 { font-size: 14px; margin: 0 0 8px; }
+  button { margin-right: 6px; }
+  output, #status { display: block; margin-top: 8px; color: #444; }
+  details { margin-top: 10px; }
+  input { width: 100%; box-sizing: border-box; margin: 4px 0 6px; }
+</style>
+<h1>Gemini MCP tab bridge</h1>
+<p id="status" aria-live="polite">Checking…</p>
+<button id="disconnect" type="button">Disconnect</button>
+<button id="reconnect" type="button">Reconnect</button>
+<details>
+  <summary>Manual pairing (interactive mode)</summary>
+  <form>
+    <label>V2 pairing code <input required autocomplete="off" maxlength="64"></label>
+    <button>Pair this tab</button>
+  </form>
+</details>
+<output aria-live="polite"></output>
+<script src="pair.js"></script>
+</html>
