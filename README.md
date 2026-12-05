@@ -189,6 +189,59 @@ P0-b 的独立客户端凭据模式默认为关闭。可在本机交互终端用
 3. 授权确认页（`/authorize`）强制要求用户显式批准并输入 **6 位一次性验证码**，防止公网链接泄露后被远程静默同意。完全访问模式的验证码显示在可见服务控制台；安全日常模式通过桌面 UI 启动时，验证码保存在本机 `.state/oauth-pending.json` 的 `local_code` 字段，有效期 300 秒。
 4. `safe` 模式下 `refresh_token` 经 DPAPI 加密持久化并支持轮换；`full` 模式下所有 OAuth Token 仅驻留内存，重启即失效。
 
+
+## 公网反向代理配置（以 Caddy 为例）
+
+如果你通过子路径前缀对外暴露 MCP 服务，**必须同时转发 OAuth 发现与授权端点**，并确保**不要在 `/mcp` 路由上覆盖 `Authorization` 请求头**，否则客户端虽然能看到 `401` 挑战，但无法完成 OAuth 授权或透传动态 Bearer Token。
+
+> 以下 `/your-prefix` 为占位符，请替换为你在本机配置的真实路径前缀，切勿将真实前缀或凭据公开提交。
+
+```caddyfile
+# 1. 转发 MCP 主路径（切勿添加 header_up Authorization 覆盖）
+@mcp_main path /your-prefix/*
+handle @mcp_main {
+    reverse_proxy 127.0.0.1:18001 {
+        flush_interval -1
+    }
+}
+
+# 2. 转发 OAuth 元数据与授权端点（按实际端点路径补齐）
+@mcp_oauth path /.well-known/oauth-protected-resource* /.well-known/oauth-authorization-server* /authorize /token /register
+handle @mcp_oauth {
+    reverse_proxy 127.0.0.1:18001 {
+        flush_interval -1
+    }
+}
+```
+
+若你的原配置使用 handle_path 剥离前缀，请保持主路径的 handle_path 不变，仅单独新增上述 @mcp_oauth 的 handle 转发块；flush_interval -1 用于保证流式响应低延迟。
+
+常见问题排查（FAQ）
+
+1. 首次打开客户端提示“未找到本机 V2 环境或公网配置”且“启动 MCP”按钮置灰，底部报 config.toml 读取失败
+
+原因：尚未完成本地初始化部署、解压目录不完整，或当前工作目录下缺少/无权读取 config.toml。
+
+解决：
+
+确认压缩包已完整解压到本地非临时目录（避免直接在压缩包内双击运行）。
+
+按 Quick Start 先执行初始化/部署脚本，生成本机运行环境与 config.toml。
+
+检查 config.toml 是否存在、格式是否完整以及当前用户是否具备读取权限，修复后重启客户端。
+
+2. 控制台显示“公网已验证（绿灯）”，但 Gemini 端调用一直返回 401 Unauthorized
+
+原因：控制台绿灯仅代表公网 /mcp 可达并返回了预期的 401 + Bearer 挑战；若反代漏转 .well-known / OAuth 路径，或在反代层覆盖了 Authorization 请求头，客户端就无法完成 OAuth 发现与鉴权。
+
+排查：
+
+浏览器或 curl 访问公网 /.well-known/oauth-protected-resource 与 /.well-known/oauth-authorization-server，确认均返回 200 application/json 而非 404。
+
+检查 Caddy/Nginx 的 /mcp 路由中是否残留固定 Authorization 请求头覆盖，如有请立即移除并重载配置。
+
+修改后在 Gemini 端重新发起 OAuth 授权，并按本机控制台弹窗确认；若使用手动 Bearer 模式，需确保填入的是本次启动生成的最新凭据（服务重启后旧凭据会失效）。
+
 ## 鸣谢
 
 本项目在设计与实现上受益于以下开源项目，特此鸣谢：
