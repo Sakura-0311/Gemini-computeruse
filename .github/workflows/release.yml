@@ -71,7 +71,7 @@ jobs:
         run: |
           uv sync --frozen --no-install-project
           $env:PYTHONPATH = "src;tests;."
-          uv run --with pytest pytest tests/test_oauth.py tests/test_updater.py tests/test_template_match.py tests/test_stdio_and_registry.py tests/test_i18n_and_packaging.py -v
+          uv run --with pytest --with pyyaml pytest tests/test_oauth.py tests/test_updater.py tests/test_template_match.py tests/test_stdio_and_registry.py tests/test_i18n_and_packaging.py -v
 
       - name: Upload release artifacts
         uses: actions/upload-artifact@v4
