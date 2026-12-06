@@ -41,37 +41,52 @@ namespace GeminiMcpDesktop
         private const int MaxFileBytes = 4096;
         private static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
         private readonly string path;
-        internal static readonly KeyValuePair<string, string>[] WindowActions =
+        internal static KeyValuePair<string, string>[] WindowActions
         {
-            Pair("chrome_home", "打开 Chrome HTTPS 首页"),
-            Pair("scroll", "滚动窗口"),
-            Pair("navigation_keys", "导航按键"),
-            Pair("notepad_text", "记事本文字输入"),
-            Pair("chrome_url", "打开 Chrome 其他 HTTPS 网址"),
-            Pair("type_text", "通用文字输入"),
-            Pair("other_keys", "其他按键（含回车）"),
-            Pair("click", "点击（可能提交、上传或删除）"),
-            Pair("drag", "拖拽（可能移动或上传）"),
-            Pair("background_invoke", "后台触发或切换控件"),
-            Pair("background_edit", "后台修改控件内容"),
-            Pair("window_state", "更改窗口状态")
-        };
-        internal static readonly KeyValuePair<string, string>[] McpActions =
+            get
+            {
+                return new KeyValuePair<string, string>[]
+                {
+                    Pair("chrome_home", I18n.T("auth_dlg.win.chrome_home")),
+                    Pair("scroll", I18n.T("auth_dlg.win.scroll")),
+                    Pair("navigation_keys", I18n.T("auth_dlg.win.navigation_keys")),
+                    Pair("notepad_text", I18n.T("auth_dlg.win.notepad_text")),
+                    Pair("chrome_url", I18n.T("auth_dlg.win.chrome_url")),
+                    Pair("type_text", I18n.T("auth_dlg.win.type_text")),
+                    Pair("other_keys", I18n.T("auth_dlg.win.other_keys")),
+                    Pair("click", I18n.T("auth_dlg.win.click")),
+                    Pair("drag", I18n.T("auth_dlg.win.drag")),
+                    Pair("background_invoke", I18n.T("auth_dlg.win.background_invoke")),
+                    Pair("background_edit", I18n.T("auth_dlg.win.background_edit")),
+                    Pair("window_state", I18n.T("auth_dlg.win.window_state"))
+                };
+            }
+        }
+        internal static KeyValuePair<string, string>[] McpActions
         {
-            Pair("app_launch", "启动预设 Windows 应用"),
-            Pair("browser_start", "启动独立浏览器"),
-            Pair("browser_navigation", "在独立浏览器打开网页"),
-            Pair("browser_click", "点击独立网页控件"),
-            Pair("browser_type", "填写独立网页内容"),
-            Pair("browser_scroll", "滚动独立浏览器网页"),
-            Pair("browser_download", "下载独立网页文件"),
-            Pair("browser_close", "关闭独立浏览器"),
-            Pair("workspace_read", "读取 V2 文件区文本"),
-            Pair("workspace_create", "在 V2 文件区新建文本"),
-            Pair("workspace_move", "在 V2 文件区移动文本"),
-            Pair("powershell_diagnostics", "固定只读 PowerShell 诊断")
-        };
-        internal static readonly KeyValuePair<string, string>[] Actions = WindowActions.Concat(McpActions).ToArray();
+            get
+            {
+                return new KeyValuePair<string, string>[]
+                {
+                    Pair("app_launch", I18n.T("auth_dlg.mcp.app_launch")),
+                    Pair("browser_start", I18n.T("auth_dlg.mcp.browser_start")),
+                    Pair("browser_navigation", I18n.T("auth_dlg.mcp.browser_navigation")),
+                    Pair("browser_click", I18n.T("auth_dlg.mcp.browser_click")),
+                    Pair("browser_type", I18n.T("auth_dlg.mcp.browser_type")),
+                    Pair("browser_scroll", I18n.T("auth_dlg.mcp.browser_scroll")),
+                    Pair("browser_download", I18n.T("auth_dlg.mcp.browser_download")),
+                    Pair("browser_close", I18n.T("auth_dlg.mcp.browser_close")),
+                    Pair("workspace_read", I18n.T("auth_dlg.mcp.workspace_read")),
+                    Pair("workspace_create", I18n.T("auth_dlg.mcp.workspace_create")),
+                    Pair("workspace_move", I18n.T("auth_dlg.mcp.workspace_move")),
+                    Pair("powershell_diagnostics", I18n.T("auth_dlg.mcp.powershell_diagnostics"))
+                };
+            }
+        }
+        internal static KeyValuePair<string, string>[] Actions
+        {
+            get { return WindowActions.Concat(McpActions).ToArray(); }
+        }
         private static readonly string[] DefaultActions =
         {
             "chrome_home", "scroll", "navigation_keys", "notepad_text", "app_launch",
@@ -315,12 +330,12 @@ namespace GeminiMcpDesktop
         internal AuthorizationSettingsWindow(Window owner, string root)
         {
             Owner = owner;
-            Title = "桌面授权设置";
+            Title = I18n.T("auth_dlg.title");
             WindowStartupLocation = WindowStartupLocation.CenterOwner;
             ResizeMode = ResizeMode.NoResize;
             SizeToContent = SizeToContent.Height;
             ShowInTaskbar = false;
-            Width = Math.Min(440, Math.Max(210, SystemParameters.WorkArea.Width - 24));
+            Width = Math.Min(540, Math.Max(260, SystemParameters.WorkArea.Width - 24));
             MaxHeight = Math.Max(180, SystemParameters.WorkArea.Height - 24);
             FontFamily = owner.FontFamily;
             Foreground = Ink;
@@ -330,13 +345,13 @@ namespace GeminiMcpDesktop
             store = new AuthorizationPreferencesStore(root);
             buttonStyle = (Style)owner.FindResource("PlainButton");
             var page = new StackPanel { Margin = new Thickness(23, 19, 23, 18) };
-            page.Children.Add(Text("授权有效期", 18, Ink, new Thickness(0, 0, 0, 12), true));
+            page.Children.Add(Text(I18n.T("auth_dlg.validity_heading"), 18, Ink, new Thickness(0, 0, 0, 12), true));
 
-            session = Option("本次会话", "任务结束时失效；普通 MCP 最长 120 分钟，Google 连接器最长 15 分钟。");
-            duration = Option("自定义时长", "从批准时起计时，到期后需重新授权。");
+            session = Option(I18n.T("auth_dlg.session"), I18n.T("auth_dlg.session_help"));
+            duration = Option(I18n.T("auth_dlg.duration"), I18n.T("auth_dlg.duration_help"));
             var sessionGroup = new StackPanel();
             sessionGroup.Children.Add(session);
-            sessionGroup.Children.Add(Text("任务结束时失效；普通 MCP 最长 120 分钟，Google 连接器最长 15 分钟。", 12, Muted,
+            sessionGroup.Children.Add(Text(I18n.T("auth_dlg.session_help"), 12, Muted,
                 new Thickness(22, 4, 0, 0), false));
             page.Children.Add(Card(sessionGroup, new Thickness(0, 0, 0, 7)));
 
@@ -347,36 +362,36 @@ namespace GeminiMcpDesktop
                 HorizontalContentAlignment = HorizontalAlignment.Center,
                 VerticalContentAlignment = VerticalAlignment.Center
             };
-            AutomationProperties.SetName(minutes, "授权时长（分钟）");
-            AutomationProperties.SetHelpText(minutes, "输入 1 到 480 之间的整数。");
+            AutomationProperties.SetName(minutes, I18n.T("auth_dlg.minutes_name"));
+            AutomationProperties.SetHelpText(minutes, I18n.T("auth_dlg.minutes_help"));
             var minuteRow = new WrapPanel { Margin = new Thickness(22, 7, 0, 0) };
             minuteRow.Children.Add(minutes);
-            var units = Text("分钟", 12, Ink, new Thickness(8, 0, 0, 0), false);
+            var units = Text(I18n.T("auth_dlg.minutes_unit"), 12, Ink, new Thickness(8, 0, 0, 0), false);
             units.VerticalAlignment = VerticalAlignment.Center;
             minuteRow.Children.Add(units);
             var durationGroup = new StackPanel();
             durationGroup.Children.Add(duration);
             durationGroup.Children.Add(minuteRow);
-            durationGroup.Children.Add(Text("从批准时起计时，到期后需重新授权。", 12, Muted,
+            durationGroup.Children.Add(Text(I18n.T("auth_dlg.duration_help"), 12, Muted,
                 new Thickness(22, 5, 0, 0), false));
             page.Children.Add(Card(durationGroup, new Thickness(0, 0, 0, 10)));
 
-            var applications = Action("管理附加应用", Paper, Ink, new Thickness(0, 0, 0, 11));
+            var applications = Action(I18n.T("auth_dlg.manage_apps"), Paper, Ink, new Thickness(0, 0, 0, 11));
             applications.HorizontalAlignment = HorizontalAlignment.Left;
             applications.Click += delegate { new ApplicationSettingsWindow(this, root, buttonStyle).ShowDialog(); };
             page.Children.Add(applications);
 
-            page.Children.Add(Text("任务权限范围", 16, Ink, new Thickness(0, 3, 0, 5), true));
-            page.Children.Add(Text("自定义模式会在任务首次本地批准时一并授权勾选的操作，未勾选项仍逐次确认。切换到完全权限会保留这些勾选。", 12, Muted,
+            page.Children.Add(Text(I18n.T("auth_dlg.scope_heading"), 16, Ink, new Thickness(0, 3, 0, 5), true));
+            page.Children.Add(Text(I18n.T("auth_dlg.scope_intro"), 12, Muted,
                 new Thickness(0, 0, 0, 8), false));
-            customPermission = Option("按范围自定义", "只把下方勾选项纳入首次任务授权。", "PermissionScope");
-            fullPermission = Option("完全权限", "首次批准后授权本任务的全部操作；删除用户数据仍单独确认。", "PermissionScope");
+            customPermission = Option(I18n.T("auth_dlg.custom_perm"), I18n.T("auth_dlg.custom_perm_help"), "PermissionScope");
+            fullPermission = Option(I18n.T("auth_dlg.full_perm"), I18n.T("auth_dlg.full_perm_help"), "PermissionScope");
             var permissionModeGroup = new StackPanel();
             permissionModeGroup.Children.Add(customPermission);
-            permissionModeGroup.Children.Add(Text("只把下方勾选项纳入首次任务授权。", 12, Muted,
+            permissionModeGroup.Children.Add(Text(I18n.T("auth_dlg.custom_perm_help"), 12, Muted,
                 new Thickness(22, 3, 0, 7), false));
             permissionModeGroup.Children.Add(fullPermission);
-            permissionModeGroup.Children.Add(Text("首次批准后，本任务所有受支持窗口及 MCP 操作均授权；只有删除用户数据时逐次确认。", 12, Muted,
+            permissionModeGroup.Children.Add(Text(I18n.T("auth_dlg.full_perm_note"), 12, Muted,
                 new Thickness(22, 3, 0, 0), false));
             page.Children.Add(Card(permissionModeGroup, new Thickness(0, 0, 0, 8)));
             var capabilityOptions = new StackPanel();
@@ -384,18 +399,18 @@ namespace GeminiMcpDesktop
             {
                 AddActionOption(capabilityOptions, option);
             }
-            capabilityOptions.Children.Add(Text("MCP 工具操作", 13, Muted, new Thickness(0, 11, 0, 3), true));
+            capabilityOptions.Children.Add(Text(I18n.T("auth_dlg.mcp_actions_heading"), 13, Muted, new Thickness(0, 11, 0, 3), true));
             foreach (var option in AuthorizationPreferencesStore.McpActions)
             {
                 AddActionOption(capabilityOptions, option);
             }
             page.Children.Add(Card(capabilityOptions, new Thickness(0, 0, 0, 8)));
-            page.Children.Add(Text("完全权限仍受本机应用白名单、网页域名和工具能力限制；识别到删除、移除、清空用户数据或拖入回收站时单独确认。权限范围或有效期变化会立即撤销已有授权。",
+            page.Children.Add(Text(I18n.T("auth_dlg.safety_note"),
                 12, Muted, new Thickness(), false));
 
-            var revoke = Action("撤销现有授权", Paper, ErrorInk, new Thickness(0, 12, 0, 0));
+            var revoke = Action(I18n.T("auth_dlg.revoke"), Paper, ErrorInk, new Thickness(0, 12, 0, 0));
             revoke.HorizontalAlignment = HorizontalAlignment.Left;
-            AutomationProperties.SetHelpText(revoke, "下一次操作时会要求重新授权，V2 继续运行。");
+            AutomationProperties.SetHelpText(revoke, I18n.T("auth_dlg.revoke_help"));
             page.Children.Add(revoke);
             notice = Text("", 12, Muted, new Thickness(0, 6, 0, 10), false);
             notice.MinHeight = 17;
@@ -403,9 +418,9 @@ namespace GeminiMcpDesktop
             page.Children.Add(notice);
 
             var actions = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
-            var cancel = Action("关闭", Paper, Ink, new Thickness(0, 0, 8, 0));
+            var cancel = Action(I18n.T("auth_dlg.close"), Paper, Ink, new Thickness(0, 0, 8, 0));
             cancel.IsCancel = true;
-            var save = Action("保存", Paint.Brush("#E0F2A3"), Ink, new Thickness());
+            var save = Action(I18n.T("auth_dlg.save"), Paint.Brush("#E0F2A3"), Ink, new Thickness());
             save.IsDefault = true;
             actions.Children.Add(cancel);
             actions.Children.Add(save);
@@ -444,7 +459,7 @@ namespace GeminiMcpDesktop
                 if (!AuthorizationPreferencesStore.IsPreferenceError(error))
                     throw;
                 value = AuthorizationPreferencesStore.Default;
-                ShowFeedback("无法读取保存的设置。可重新选择并保存。", ErrorInk);
+                ShowFeedback(I18n.T("auth_dlg.load_failed"), ErrorInk);
             }
             previousMinutes = value.Minutes;
             minutes.Text = value.Minutes.ToString(CultureInfo.InvariantCulture);
@@ -482,7 +497,7 @@ namespace GeminiMcpDesktop
                  configured < AuthorizationPreferencesStore.MinMinutes ||
                  configured > AuthorizationPreferencesStore.MaxMinutes))
             {
-                ShowFeedback("请输入 1 到 480 之间的整数。", ErrorInk);
+                ShowFeedback(I18n.T("auth_dlg.invalid_minutes"), ErrorInk);
                 minutes.Focus();
                 minutes.SelectAll();
                 return;
@@ -500,7 +515,7 @@ namespace GeminiMcpDesktop
             {
                 if (!AuthorizationPreferencesStore.IsPreferenceError(error))
                     throw;
-                ShowFeedback("无法保存授权设置，请重试。", ErrorInk);
+                ShowFeedback(I18n.T("auth_dlg.save_failed"), ErrorInk);
             }
         }
 
@@ -509,13 +524,13 @@ namespace GeminiMcpDesktop
             try
             {
                 store.Revoke();
-                ShowFeedback("已撤销。下一次操作需重新授权。", FeedbackInk);
+                ShowFeedback(I18n.T("auth_dlg.revoked"), FeedbackInk);
             }
             catch (Exception error)
             {
                 if (!AuthorizationPreferencesStore.IsPreferenceError(error))
                     throw;
-                ShowFeedback("无法撤销授权，请重试。", ErrorInk);
+                ShowFeedback(I18n.T("auth_dlg.revoke_failed"), ErrorInk);
             }
         }
 

@@ -250,5 +250,25 @@
   "browser_real_tab_release": {
     "group": "browser_real_tab",
     "description": "Revoke the tab lease and its references while leaving the Chrome window and tab open."
+  },
+  "agent_register": {
+    "group": "desktop_core",
+    "description": "Register, renew heartbeat, unregister, or list concurrent AI agents sharing this local Gemini Computer Use hub."
+  },
+  "hub_lock": {
+    "group": "desktop_core",
+    "description": "Acquire, renew, release, or inspect cooperative mutex locks for foreground_input, window:<hwnd>, path:<abs_path>, or browser:<scope>."
+  },
+  "hub_mail": {
+    "group": "desktop_core",
+    "description": "Send, inspect, acknowledge, or asynchronously wait on structured coordination messages between connected agents."
+  },
+  "hub_task": {
+    "group": "desktop_core",
+    "description": "Create, list, inspect, atomically claim (with dependency checks and isolated git worktree provisioning), update, complete, cancel, wait on, or clean up shared coordination tasks."
+  },
+  "hub_dispatch": {
+    "group": "desktop_core",
+    "description": "Spawn, inspect, list, stream logs from, or cancel controlled local CLI agent adapters (codex, claude, agy, gemini) inside isolated Job Objects."
   }
 }

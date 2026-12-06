@@ -5,6 +5,8 @@ from contextvars import ContextVar
 from functools import partial
 import json
 import logging
+import os
+from pathlib import Path
 import re
 import secrets
 import time
@@ -21,7 +23,7 @@ from mcp_types.version import MODERN_PROTOCOL_VERSIONS
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.applications import Starlette
 from starlette.datastructures import Headers
-from starlette.responses import Response
+from starlette.responses import JSONResponse, Response
 
 from . import SERVER_NAME, VERSION
 from .adapter_registry import ADAPTER_KEY
@@ -183,7 +185,10 @@ logger = logging.getLogger(__name__)
 _TRACE_METHODS = {b"server/discover", b"tools/list", b"tools/call", b"ping"}
 _TRACE_STATE_KEY = "_gemini_connector_tool"
 _CLIENT_STATE_KEY = "_gemini_authenticated_client"
-_DIRECT_CONNECTOR_TOOLS = frozenset({"get_status", "get_audit_log", "emergency_stop"})
+_DIRECT_CONNECTOR_TOOLS = frozenset({
+    "get_status", "get_audit_log", "emergency_stop",
+    "agent_register", "hub_lock", "hub_mail", "hub_task", "hub_dispatch",
+})
 
 
 _CONNECTOR_TOOL: ContextVar[ExecutionReceipt | None] = ContextVar("connector_tool", default=None)
@@ -191,7 +196,8 @@ _CLIENT_SCOPE: ContextVar[ClientScope | None] = ContextVar("client_scope", defau
 
 
 async def _bind_authenticated_client(ctx: ServerRequestContext, call_next: CallNext) -> HandlerResult:
-    client = getattr(ctx.request, "scope", {}).get("state", {}).get(_CLIENT_STATE_KEY)
+    scope = getattr(ctx.request, "scope", None) or {}
+    client = (scope.get("state") or {}).get(_CLIENT_STATE_KEY)
     saved = _CLIENT_SCOPE.set(client if isinstance(client, ClientScope) else None)
     try:
         return await call_next(ctx)
@@ -204,7 +210,8 @@ async def _record_connector_tool(ctx: ServerRequestContext, call_next: CallNext)
         return await call_next(ctx)
     # Each legacy transport can dispatch requests from a long-lived session task.
     # Bind the trace from this request's HTTP metadata, never from that task's context.
-    attempt = getattr(ctx.request, "scope", {}).get("state", {}).get(_TRACE_STATE_KEY)
+    scope = getattr(ctx.request, "scope", None) or {}
+    attempt = (scope.get("state") or {}).get(_TRACE_STATE_KEY)
     if not isinstance(attempt, ExecutionReceipt):
         return await call_next(ctx)
     name = (ctx.params or {}).get("name")
@@ -227,7 +234,9 @@ class BearerGate:
     def __init__(self, app, google_app, token: str, hosts: list[str], origins: list[str],
                  close_desktop_transport, trace=None, connector_status=None, client_credentials=None,
                  trace_tools=(), full_access: FullAccess | None = None, tab_bridge=None,
-                 oauth: OAuthServer | None = None):
+                 oauth: OAuthServer | None = None, hub_local_token: str | None = None,
+                 admin_status_handler=None, admin_release_locks_handler=None,
+                 admin_cancel_dispatches_handler=None):
         self.app = app
         self.google_app = google_app
         self.oauth = oauth
@@ -251,6 +260,10 @@ class BearerGate:
 
         self.lifecycle = Starlette(lifespan=lifespan)
         self.expected = b"Bearer " + token.encode("ascii")
+        self.hub_expected = b"Bearer " + hub_local_token.encode("ascii") if hub_local_token else None
+        self.admin_status_handler = admin_status_handler
+        self.admin_release_locks_handler = admin_release_locks_handler
+        self.admin_cancel_dispatches_handler = admin_cancel_dispatches_handler
         self.full_access = full_access
         self.client_credentials = client_credentials
         self.client_sessions: dict[str, ClientScope] = {}
@@ -292,12 +305,49 @@ class BearerGate:
 
         values = headers.getlist("authorization")
         presented = values[0].encode("latin-1") if len(values) == 1 else b""
+        is_hub_local = bool(self.hub_expected is not None and secrets.compare_digest(presented, self.hub_expected))
+        if scope["path"] in {"/_hub/admin/status", "/_hub/admin/release-all-locks", "/_hub/admin/cancel-all-dispatches"}:
+            hosts = headers.getlist("host")
+            origins = headers.getlist("origin")
+            if len(hosts) > 1 or len(origins) > 1:
+                await Response(status_code=400)(scope, receive, send)
+                return
+            if not hosts or hosts[0].encode("latin-1") not in self.hosts:
+                await Response(status_code=421)(scope, receive, send)
+                return
+            if origins and origins[0].encode("latin-1") not in self.origins:
+                await Response(status_code=403)(scope, receive, send)
+                return
+            if not is_hub_local:
+                await Response(status_code=401, headers={"WWW-Authenticate": "Bearer"})(scope, receive, send)
+                return
+            method = scope["method"]
+            if scope["path"] == "/_hub/admin/status":
+                if method != "GET":
+                    await Response(status_code=405)(scope, receive, send)
+                    return
+                payload = self.admin_status_handler() if self.admin_status_handler else {"ok": True}
+                await JSONResponse(payload)(scope, receive, send)
+                return
+            if method != "POST":
+                await Response(status_code=405)(scope, receive, send)
+                return
+            if scope["path"] == "/_hub/admin/release-all-locks":
+                payload = self.admin_release_locks_handler() if self.admin_release_locks_handler else {"ok": True, "released": 0}
+                await JSONResponse(payload)(scope, receive, send)
+                return
+            payload = self.admin_cancel_dispatches_handler() if self.admin_cancel_dispatches_handler else {"ok": True, "canceled": 0}
+            await JSONResponse(payload)(scope, receive, send)
+            return
+
         if self.full_access is not None:
             client = self.full_access.authenticate(presented)
             bearer_valid = client is not None
         else:
             client = self._named_client(presented) if self.client_credentials else None
             bearer_valid = client is not None if self.client_credentials else secrets.compare_digest(presented, self.expected)
+        if not bearer_valid and is_hub_local and self.full_access is None and not self.client_credentials:
+            bearer_valid = True
         if not bearer_valid and self.oauth is not None:
             oauth_record = self.oauth.authenticate_bearer(presented)
             if oauth_record is not None:
@@ -489,15 +539,13 @@ def image_result(data: bytes, metadata: dict, image_format: ScreenshotFormat = "
 
 
 
-def create_app(
+def _build_mcp_server(
     state: LocalState,
     controls: Controls,
     *,
-    port: int,
+    port: int | None = None,
     private_tab_bridge=None,
-    public_url: str | None = None,
-    oauth_on_pending_code=None,
-    oauth_cimd_fetcher=None,
+    is_stdio: bool = False,
 ):
     if private_tab_bridge is not None:
         from .__main__ import default_state_dir
@@ -508,7 +556,7 @@ def create_app(
             raise ValueError("The tab fixture requires a private listener and independent state.")
         controls.tab_bridge = private_tab_bridge
     full_access = controls.full_access
-    if full_access is not None and (not controls.hotkey_registered or not 1024 <= port <= 65535):
+    if not is_stdio and full_access is not None and (not controls.hotkey_registered or port is None or not 1024 <= port <= 65535):
         raise ValueError("Full access requires an active emergency hotkey and a valid MCP port.")
     profile = ToolProfile.load(state)
     if profile.name == REAL_TAB_PROFILE:
@@ -590,6 +638,8 @@ def create_app(
         return register(**settings) if profile.name == REAL_TAB_PROFILE else lambda fn: fn
 
     def transport_for(ctx: Context) -> DesktopTransport:
+        if is_stdio:
+            return "stdio"
         if full_access is not None or state.config.get("require_distinct_client_credentials") is True:
             client = _CLIENT_SCOPE.get()
             if client is None:
@@ -607,17 +657,42 @@ def create_app(
             transport = CapabilityScope.GOOGLE if is_google_client(headers) else mcp_session
         return transport
 
-    async def execute(name, risk, function, *args, transport=None):
+    async def execute(name, risk, function, *args, transport=None, session_key: str | None = None, agent_id: str | None = None):
         try:
-            return await controls.run(name, risk, function, *args, transport=transport,
-                                      connector_tool=_CONNECTOR_TOOL.get(),
-                                      background=profile.catalog.get(name, {}).get("group") == "background_uia")
+            return await controls.run(
+                name, risk, function, *args, transport=transport,
+                connector_tool=_CONNECTOR_TOOL.get(),
+                background=profile.catalog.get(name, {}).get("group") == "background_uia",
+                session_key=session_key, agent_id=agent_id,
+            )
         except ExecutionError as error:
             raise ToolError(str(error)) from None
 
+    def session_key_for(ctx: Context) -> str:
+        if is_stdio:
+            return "stdio:local"
+        headers = ctx.headers or {}
+        bridge_id = (headers.get("x-gemini-bridge-id") or "").strip()
+        if bridge_id and re.fullmatch(r"[A-Za-z0-9_.:-]{6,96}", bridge_id):
+            mcp_session = (headers.get("mcp-session-id") or "").strip()
+            skey = f"bridge:{bridge_id}"
+            if mcp_session:
+                controls.bind_session_alias(mcp_session, skey)
+            return skey
+        mcp_session = (headers.get("mcp-session-id") or "").strip()
+        if mcp_session:
+            return f"mcp:{mcp_session}"
+        client = _CLIENT_SCOPE.get()
+        if isinstance(client, ClientScope):
+            return f"client:{client.label}"
+        if is_google_client(headers):
+            return "google:connector"
+        return "http:anonymous"
+
     async def desktop_call(ctx: Context, name: str, risk: str, function, *args):
         transport = transport_for(ctx)
-        return await execute(name, risk, function, *args, transport=transport)
+        skey = session_key_for(ctx)
+        return await execute(name, risk, function, *args, transport=transport, session_key=skey)
 
     async def desktop_action(ctx: Context, name: str, risk: str, function, lease: str, *args, return_delta=False,
                              post_observation=None, default_receipt=False):
@@ -669,8 +744,12 @@ def create_app(
                     "filesystem", unavailable if files else "tool_profile_restricted",
                 )),
             }
+        update_info = controls.update_status()
         return {
             "version": VERSION, "tool_profile": profile.name, "tool_description_template": profile.template,
+            "latest_version": update_info["latest_version"],
+            "update_available": update_info["update_available"],
+            "release_url": update_info["release_url"],
             "policy_mode": controls.desktop.local_policy().mode,
             "approval_mode": approval_settings.mode,
             **({"approval_scopes": sorted(approval_settings.scopes)}
@@ -687,6 +766,7 @@ def create_app(
             "emergency_key": (
                 FULL_ACCESS_STOP_HOTKEY_LABEL if full_access is not None else STOP_HOTKEY_LABEL
             ) if controls.hotkey_registered else None,
+            "coordination": controls.hub.summary(),
             "effective_capabilities": {
                 "desktop": capability("ordinary_user_windows" if full_access is not None else "window_scoped",
                                       approval_reason("window_grants", None if available else unavailable)),
@@ -705,7 +785,7 @@ def create_app(
         @mcp.tool(description="Run a bounded PowerShell or CMD command under the local unelevated Windows token.")
         async def shell_run(
             ctx: Context, desktop_session: Token, engine: Literal["powershell", "cmd"],
-            command: Annotated[str, Field(min_length=1, max_length=8192)],
+            command: Annotated[str, Field(min_length=1, max_length=131072)],
             cwd: Annotated[str, Field(max_length=768)] | None = None,
             timeout_s: Annotated[int, Field(ge=1, le=180)] | None = None,
         ) -> dict[str, Any]:
@@ -726,18 +806,24 @@ def create_app(
     @register()
     async def select_foreground(
         ctx: Context, desktop_session: Token | None = None, background: bool = False,
+        lease_mode: Literal["exclusive", "shared_read"] = "exclusive",
     ) -> dict[str, Any]:
-        return await desktop_call(ctx, "select_foreground", "L2", controls.desktop.select, desktop_session, background)
+        return await desktop_call(
+            ctx, "select_foreground", "L2", controls.desktop.select, desktop_session, background, lease_mode,
+        )
 
     @register(annotations=readonly)
     async def list_windows(ctx: Context, desktop_session: Token | None = None) -> dict[str, Any]:
         return await desktop_call(ctx, "list_windows", "L0", controls.desktop.list_windows, desktop_session)
 
     @register()
-    async def select_window(ctx: Context, window: Token, desktop_session: Token | None = None,
-                            focus: bool | None = None, background: bool = False) -> dict[str, Any]:
+    async def select_window(
+        ctx: Context, window: Token, desktop_session: Token | None = None,
+        focus: bool | None = None, background: bool = False,
+        lease_mode: Literal["exclusive", "shared_read"] = "exclusive",
+    ) -> dict[str, Any]:
         return await desktop_call(
-            ctx, "select_window", "L2", controls.desktop.select_window, window, desktop_session, focus, background,
+            ctx, "select_window", "L2", controls.desktop.select_window, window, desktop_session, focus, background, lease_mode,
         )
 
     @register()
@@ -810,9 +896,14 @@ def create_app(
         max_edge: ScreenshotEdge | None = None, max_depth: UIADepth | None = None, include_offscreen: bool = False,
         annotate: bool = False, delta_base: Token | None = None,
         max_elements: Annotated[int, Field(ge=10, le=300)] | None = None,
+        template_path: Annotated[str, Field(min_length=1, max_length=768)] | None = None,
+        template_threshold: Annotated[float, Field(ge=0.5, le=0.99)] = 0.80,
+        template_scales: Annotated[list[Annotated[float, Field(ge=0.5, le=2.0)]], Field(min_length=1, max_length=5)] | None = None,
     ) -> list:
         if annotate and not include_screenshot:
             raise ToolError("Set-of-Mark requires a screenshot.")
+        if template_path is not None and not include_screenshot:
+            raise ToolError("Template matching requires a screenshot.")
         if (include_ocr and not include_screenshot) or (ocr_region is not None and not include_ocr):
             raise ToolError("An OCR region requires a screenshot and OCR to be enabled.")
 
@@ -824,6 +915,10 @@ def create_app(
             controls.desktop.uia_snapshot(lease, metadata, delta_base)
             if image is None:
                 return None, metadata
+            if template_path is not None:
+                metadata["template_match"] = controls.desktop.match_template(
+                    lease, image, metadata, template_path, template_threshold, template_scales,
+                )
             marks = uia_marks(metadata) if annotate else []
             auto_ocr = False
             if include_ocr is None and state.config.get("enable_adapter_ocr") is True:
@@ -1399,9 +1494,331 @@ def create_app(
     async def emergency_stop() -> dict[str, Any]:
         controls.stop()
         state.audit("emergency_stop", "L0", "success", 0)
-        return {"stopped": True}
+        return {"stopped": True, "coordination": controls.hub.summary()}
+
+    @register()
+    async def agent_register(
+        ctx: Context,
+        action: Literal["register", "heartbeat", "unregister", "list"],
+        agent_id: Annotated[str, Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$")] | None = None,
+        client_type: Literal["codex", "claude", "antigravity", "gemini", "gemini_web", "cursor", "other"] = "other",
+        workspace: Annotated[str, Field(max_length=512)] | None = None,
+        capabilities: list[Annotated[str, Field(min_length=1, max_length=64)]] | None = None,
+        ttl_s: Annotated[int, Field(ge=10, le=3600)] = 120,
+    ) -> dict[str, Any]:
+        skey = session_key_for(ctx)
+        try:
+            result = controls.hub.register_agent(
+                action=action,
+                session_key=skey,
+                agent_id=agent_id,
+                client_type=client_type,
+                workspace=workspace,
+                capabilities=capabilities,
+                ttl_s=ttl_s,
+            )
+        except ValueError as error:
+            raise ToolError(str(error)) from None
+        client = transport_for(ctx) if (
+            full_access is not None or state.config.get("require_distinct_client_credentials") is True
+        ) else None
+        state.audit(
+            "agent_register", "L0", "success", 0,
+            client_id=client.label if isinstance(client, ClientScope) else None,
+            detail=f"{action}:{result.get('agent_id', '*')}",
+        )
+        return result
+
+    @register()
+    async def hub_lock(
+        ctx: Context,
+        action: Literal["acquire", "renew", "release", "status"],
+        resource: Annotated[str, Field(min_length=1, max_length=512)] | None = None,
+        agent_id: Annotated[str, Field(min_length=1, max_length=64)] | None = None,
+        ttl_s: Annotated[int, Field(ge=1, le=600)] = 60,
+        wait_timeout_s: Annotated[float, Field(ge=0.0, le=30.0)] = 0.0,
+    ) -> dict[str, Any]:
+        skey = session_key_for(ctx)
+        caller_id = controls.hub.resolve_agent_id(skey, agent_id)
+        try:
+            if action == "status":
+                result = controls.hub.lock_status(resource=resource)
+            else:
+                if not resource:
+                    raise ToolError("resource is required for acquire, renew, and release.")
+                if action == "acquire":
+                    result = await controls.hub.acquire_lock_async(
+                        resource=resource,
+                        agent_id=caller_id,
+                        session_key=skey,
+                        ttl_s=ttl_s,
+                        wait_timeout_s=wait_timeout_s,
+                    )
+                elif action == "renew":
+                    result = controls.hub.renew_lock(resource=resource, agent_id=caller_id, ttl_s=ttl_s)
+                elif action == "release":
+                    result = controls.hub.release_lock(resource=resource, agent_id=caller_id)
+                else:
+                    raise ToolError(f"Unsupported hub_lock action: {action}")
+        except ValueError as error:
+            raise ToolError(str(error)) from None
+        client = transport_for(ctx) if (
+            full_access is not None or state.config.get("require_distinct_client_credentials") is True
+        ) else None
+        state.audit(
+            "hub_lock", "L0", "success" if result.get("ok") else "denied", 0,
+            client_id=client.label if isinstance(client, ClientScope) else None,
+            detail=f"{action}:{resource or '*'}",
+        )
+        return result
+
+    @register()
+    async def hub_mail(
+        ctx: Context,
+        action: Literal["send", "inbox", "ack", "wait"],
+        to_agent: Annotated[str, Field(min_length=1, max_length=64)] | None = None,
+        subject: Annotated[str, Field(max_length=240)] = "",
+        body: Annotated[str, Field(max_length=16384)] | None = None,
+        artifacts: list[Annotated[str, Field(max_length=512)]] | None = None,
+        reply_to: Annotated[str, Field(max_length=64)] | None = None,
+        message_ids: list[Annotated[str, Field(min_length=1, max_length=64)]] | None = None,
+        include_acked: bool = False,
+        limit: Annotated[int, Field(ge=1, le=200)] = 50,
+        timeout_s: Annotated[float, Field(ge=0.1, le=60.0)] = 20.0,
+        agent_id: Annotated[str, Field(min_length=1, max_length=64)] | None = None,
+    ) -> dict[str, Any]:
+        skey = session_key_for(ctx)
+        caller_id = controls.hub.resolve_agent_id(skey, agent_id)
+        try:
+            if action == "send":
+                if not to_agent or body is None:
+                    raise ToolError("to_agent and body are required for hub_mail send.")
+                result = controls.hub.send_mail(
+                    from_agent=caller_id,
+                    to_agent=to_agent,
+                    subject=subject,
+                    body=body,
+                    artifacts=artifacts,
+                    reply_to=reply_to,
+                )
+            elif action == "inbox":
+                msgs = controls.hub.list_inbox(agent_id=caller_id, include_acked=include_acked, limit=limit)
+                result = {"ok": True, "agent_id": caller_id, "messages": msgs, "count": len(msgs)}
+            elif action == "ack":
+                if not message_ids:
+                    raise ToolError("message_ids is required for hub_mail ack.")
+                result = controls.hub.ack_mail(agent_id=caller_id, message_ids=message_ids)
+            elif action == "wait":
+                result = await controls.hub.wait_mail_async(agent_id=caller_id, timeout_s=timeout_s, limit=limit)
+            else:
+                raise ToolError(f"Unsupported hub_mail action: {action}")
+        except ValueError as error:
+            raise ToolError(str(error)) from None
+        client = transport_for(ctx) if (
+            full_access is not None or state.config.get("require_distinct_client_credentials") is True
+        ) else None
+        state.audit(
+            "hub_mail", "L0", "success", 0,
+            client_id=client.label if isinstance(client, ClientScope) else None,
+            detail=f"{action}:{to_agent or caller_id}",
+        )
+        return result
+
+    @register()
+    async def hub_task(
+        ctx: Context,
+        action: Literal["create", "list", "get", "claim", "update", "complete", "cancel", "wait", "cleanup_worktree"],
+        task_id: Annotated[str, Field(min_length=1, max_length=64)] | None = None,
+        task_ids: list[Annotated[str, Field(min_length=1, max_length=64)]] | None = None,
+        title: Annotated[str, Field(min_length=1, max_length=240)] | None = None,
+        description: Annotated[str, Field(max_length=8192)] = "",
+        assigned_to: Annotated[str, Field(max_length=64)] | None = None,
+        claimed_by: Annotated[str, Field(max_length=64)] | None = None,
+        created_by: Annotated[str, Field(max_length=64)] | None = None,
+        depends_on: list[Annotated[str, Field(min_length=1, max_length=64)]] | None = None,
+        repo_path: Annotated[str, Field(max_length=512)] | None = None,
+        worktree_mode: Literal["none", "auto"] = "none",
+        base_ref: Annotated[str, Field(max_length=128)] | None = None,
+        status: Literal["pending", "claimed", "in_progress", "in_review", "done", "failed", "canceled"] | None = None,
+        summary: Annotated[str, Field(max_length=4096)] | None = None,
+        artifacts: list[Annotated[str, Field(max_length=512)]] | None = None,
+        result: dict[str, Any] | None = None,
+        prefix: Annotated[str, Field(max_length=64)] | None = None,
+        mode: Literal["any", "all"] = "all",
+        force: bool = False,
+        timeout_s: Annotated[float, Field(ge=0.1, le=30.0)] = 20.0,
+        limit: Annotated[int, Field(ge=1, le=200)] = 50,
+        agent_id: Annotated[str, Field(min_length=1, max_length=64)] | None = None,
+    ) -> dict[str, Any]:
+        skey = session_key_for(ctx)
+        caller_id = controls.hub.resolve_agent_id(skey, agent_id)
+        try:
+            if action == "create":
+                if not title:
+                    raise ToolError("title is required for hub_task create.")
+                res = controls.hub.create_task(
+                    title=title,
+                    created_by=(created_by.strip() if created_by and created_by.strip() else caller_id),
+                    description=description,
+                    assigned_to=assigned_to,
+                    depends_on=depends_on,
+                    repo_path=repo_path,
+                    worktree_mode=worktree_mode,
+                    base_ref=base_ref,
+                )
+            elif action == "list":
+                res = controls.hub.list_tasks(
+                    status=status, assigned_to=assigned_to, claimed_by=claimed_by, prefix=prefix, limit=limit,
+                )
+            elif action == "get":
+                if not task_id:
+                    raise ToolError("task_id is required for hub_task get.")
+                res = controls.hub.get_task(task_id=task_id)
+            elif action == "claim":
+                if not task_id:
+                    raise ToolError("task_id is required for hub_task claim.")
+                res = await controls.hub.claim_task_async(task_id=task_id, agent_id=caller_id, session_key=skey)
+            elif action == "update":
+                if not task_id:
+                    raise ToolError("task_id is required for hub_task update.")
+                res = controls.hub.update_task(
+                    task_id=task_id,
+                    agent_id=caller_id,
+                    status=status,
+                    summary=summary,
+                    artifacts=artifacts,
+                    assigned_to=assigned_to,
+                    result=result,
+                )
+            elif action == "complete":
+                if not task_id:
+                    raise ToolError("task_id is required for hub_task complete.")
+                res = controls.hub.complete_task(
+                    task_id=task_id,
+                    agent_id=caller_id,
+                    status=status or "done",
+                    summary=summary,
+                    artifacts=artifacts,
+                    result=result,
+                )
+            elif action == "cancel":
+                if not task_id:
+                    raise ToolError("task_id is required for hub_task cancel.")
+                res = controls.hub.cancel_task(task_id=task_id, agent_id=caller_id, summary=summary)
+            elif action == "wait":
+                if not task_ids:
+                    raise ToolError("task_ids is required for hub_task wait.")
+                res = await controls.hub.wait_tasks_async(task_ids=task_ids, mode=mode, timeout_s=timeout_s)
+            elif action == "cleanup_worktree":
+                if not task_id:
+                    raise ToolError("task_id is required for hub_task cleanup_worktree.")
+                res = await controls.hub.cleanup_task_worktree_async(task_id=task_id, force=force)
+            else:
+                raise ToolError(f"Unsupported hub_task action: {action}")
+        except ValueError as error:
+            raise ToolError(str(error)) from None
+        client = transport_for(ctx) if (
+            full_access is not None or state.config.get("require_distinct_client_credentials") is True
+        ) else None
+        target_label = task_id or (res.get("task", {}).get("task_id") if isinstance(res, dict) else None) or "*"
+        state.audit(
+            "hub_task", "L0", "success" if res.get("ok") else "denied", 0,
+            client_id=client.label if isinstance(client, ClientScope) else None,
+            detail=f"{action}:{target_label}",
+        )
+        return res
+
+    @register()
+    async def hub_dispatch(
+        ctx: Context,
+        action: Literal["spawn", "status", "list", "logs", "cancel"],
+        adapter: Literal["codex", "claude", "agy", "gemini"] | None = None,
+        prompt: Annotated[str, Field(min_length=1, max_length=16384)] | None = None,
+        task_id: Annotated[str, Field(min_length=1, max_length=64)] | None = None,
+        run_id: Annotated[str, Field(min_length=1, max_length=64)] | None = None,
+        cwd: Annotated[str, Field(max_length=512)] | None = None,
+        timeout_s: Annotated[int, Field(ge=5, le=3600)] = 300,
+        offset: Annotated[int, Field(ge=0)] = 0,
+        max_bytes: Annotated[int, Field(ge=1, le=131072)] = 16384,
+        status: Literal["running", "done", "failed", "canceled", "timed_out"] | None = None,
+        limit: Annotated[int, Field(ge=1, le=200)] = 50,
+        agent_id: Annotated[str, Field(min_length=1, max_length=64)] | None = None,
+        worker_agent_id: Annotated[str, Field(min_length=1, max_length=64)] | None = None,
+    ) -> dict[str, Any]:
+        skey = session_key_for(ctx)
+        caller_id = controls.hub.resolve_agent_id(skey, agent_id)
+        try:
+            if action == "spawn":
+                if not adapter or not prompt:
+                    raise ToolError("adapter and prompt are required for hub_dispatch spawn.")
+                res = controls.dispatcher.spawn(
+                    adapter=adapter,
+                    prompt=prompt,
+                    caller_agent_id=caller_id,
+                    task_id=task_id,
+                    cwd=cwd,
+                    timeout_s=timeout_s,
+                    worker_agent_id=worker_agent_id,
+                )
+            elif action == "status":
+                if not run_id:
+                    raise ToolError("run_id is required for hub_dispatch status.")
+                res = controls.dispatcher.run_status(run_id=run_id)
+            elif action == "list":
+                res = controls.dispatcher.list_runs(status=status, task_id=task_id, limit=limit)
+            elif action == "logs":
+                if not run_id:
+                    raise ToolError("run_id is required for hub_dispatch logs.")
+                res = controls.dispatcher.read_logs(run_id=run_id, offset=offset, max_bytes=max_bytes)
+            elif action == "cancel":
+                if not run_id:
+                    raise ToolError("run_id is required for hub_dispatch cancel.")
+                res = controls.dispatcher.cancel_run(run_id=run_id)
+            else:
+                raise ToolError(f"Unsupported hub_dispatch action: {action}")
+        except ValueError as error:
+            raise ToolError(str(error)) from None
+        client = transport_for(ctx) if (
+            full_access is not None or state.config.get("require_distinct_client_credentials") is True
+        ) else None
+        target_label = run_id or (res.get("run_id") if isinstance(res, dict) else None) or adapter or "*"
+        state.audit(
+            "hub_dispatch", "L2" if action == "spawn" else "L0", "success" if res.get("ok") else "denied", 0,
+            client_id=client.label if isinstance(client, ClientScope) else None,
+            detail=f"{action}:{target_label}",
+        )
+        return res
 
     profile.verify_registration()
+    return mcp, profile, enabled
+
+
+def create_stdio_server(state: LocalState, controls: Controls) -> MCPServer:
+    """Build an MCPServer configured for local stdio transport."""
+    mcp, _, _ = _build_mcp_server(state, controls, is_stdio=True)
+    return mcp
+
+
+def create_app(
+    state: LocalState,
+    controls: Controls,
+    *,
+    port: int,
+    private_tab_bridge=None,
+    public_url: str | None = None,
+    oauth_on_pending_code=None,
+    oauth_cimd_fetcher=None,
+    oauth_clients_path: Path | None = None,
+    hub_local_token: str | None = None,
+):
+    mcp, profile, enabled = _build_mcp_server(
+        state,
+        controls,
+        port=port,
+        private_tab_bridge=private_tab_bridge,
+        is_stdio=False,
+    )
+    full_access = controls.full_access
     hosts = [f"{ENDPOINT.bind_host}:{port}"]
     origins = [f"http://{host}" for host in hosts] + state.list_setting("allowed_origins")
     if any("*" in origin or not origin.startswith(("https://", "http://")) for origin in origins):
@@ -1428,14 +1845,37 @@ def create_app(
         state=state,
         access_mode="full" if full_access is not None else "safe",
         persist_tokens=(full_access is None),
+        clients_path=oauth_clients_path,
         cimd_fetcher=oauth_cimd_fetcher,
         on_pending_code=oauth_on_pending_code,
     )
+    def admin_status() -> dict[str, Any]:
+        return {
+            "ok": True,
+            "pid": os.getpid(),
+            "version": VERSION,
+            "access_mode": "full" if full_access is not None else "safe",
+            "control_activity": controls.activity(),
+            "coordination": controls.hub.summary(),
+        }
+
+    def admin_release_locks() -> dict[str, Any]:
+        released = controls.hub.release_all_locks()
+        state.audit("hub_release_all_locks", "L0", "success", 0, detail=f"released={released}")
+        return {"ok": True, "released": released, "coordination": controls.hub.summary()}
+
+    def admin_cancel_dispatches() -> dict[str, Any]:
+        canceled = controls.dispatcher.stop_all(reason="admin_cancel_all")
+        state.audit("hub_cancel_all_dispatches", "L0", "success", 0, detail=f"canceled={canceled}")
+        return {"ok": True, "canceled": canceled, "coordination": controls.hub.summary()}
+
     return BearerGate(
         transport, google_transport, state.token() if full_access is None else "", hosts, origins,
         controls.close_desktop_transport,
         trace=trace, connector_status=state.update_connector_status,
         client_credentials=state.client_token if state.config.get("require_distinct_client_credentials") is True else None,
         trace_tools=traced_tools, full_access=full_access, tab_bridge=controls.tab_bridge,
-        oauth=oauth,
+        oauth=oauth, hub_local_token=hub_local_token,
+        admin_status_handler=admin_status, admin_release_locks_handler=admin_release_locks,
+        admin_cancel_dispatches_handler=admin_cancel_dispatches,
     )

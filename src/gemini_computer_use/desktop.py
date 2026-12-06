@@ -46,6 +46,7 @@ from .risk import (
 )
 from .windows import WindowsObservationError, WindowsObserver, weak_uia_window
 from .window_security import unelevated_operator
+from .template_match import validate_template_path
 
 
 BROWSERS = {"chrome.exe", "msedge.exe", "firefox.exe", "brave.exe"}
@@ -174,6 +175,7 @@ class Desktop:
         self._request = threading.local()
         self._approval_lock = threading.Lock()
         self.reference_key = secrets.token_bytes(32)
+        self.hub = None
 
     @property
     def transport(self) -> DesktopTransport:
@@ -182,6 +184,83 @@ class Desktop:
     @transport.setter
     def transport(self, value: DesktopTransport) -> None:
         self._request.transport = value
+
+    @property
+    def session_key(self) -> str:
+        return getattr(self._request, "session_key", "local")
+
+    @session_key.setter
+    def session_key(self, value: str) -> None:
+        self._request.session_key = value
+
+    @property
+    def agent_id(self) -> str | None:
+        return getattr(self._request, "agent_id", None)
+
+    @agent_id.setter
+    def agent_id(self, value: str | None) -> None:
+        self._request.agent_id = value
+
+    def _caller_identity(self) -> tuple[str, str]:
+        skey = self.session_key or "local"
+        aid = self.agent_id
+        if not aid:
+            aid = self.hub.resolve_agent_id(skey) if self.hub is not None else "local"
+        return aid, skey
+
+    def _check_window_lease_conflict(self, hwnd: int, lease_mode: str, owner_agent_id: str) -> None:
+        now = time.monotonic()
+        with self.authorizations.lock:
+            for grant in self.authorizations.grants.values():
+                if grant.window.get("hwnd") != hwnd:
+                    continue
+                if grant.expires_at is not None and now >= grant.expires_at:
+                    continue
+                other_owner = grant.owner_agent_id or "local"
+                if other_owner == owner_agent_id:
+                    continue
+                if lease_mode == "exclusive" or grant.lease_mode == "exclusive":
+                    raise ActionRejected(
+                        f"Window {hwnd} is currently locked ({grant.lease_mode}) by agent '{other_owner}'.",
+                        code="LOCK_HELD",
+                    )
+
+    def _require_writable_grant(self, lease: str, *, window: dict | None = None) -> WindowGrant | None:
+        if window is None:
+            grant = self._grant(lease)
+        else:
+            with self.authorizations.lock:
+                grant = self.authorizations.grants.get(lease)
+        if grant is not None and getattr(grant, "lease_mode", "exclusive") == "shared_read":
+            raise ActionRejected(
+                "Read-only shared window leases cannot perform foreground or mutating actions.",
+                code="LOCK_HELD",
+            )
+        target_window = (getattr(grant, "window", None) if grant is not None else None) or window
+        if isinstance(target_window, dict) and target_window.get("hwnd") is not None:
+            caller_id, _ = self._caller_identity()
+            self._check_window_lease_conflict(target_window["hwnd"], "exclusive", caller_id)
+        return grant
+
+    def _require_foreground_input_lock(self, lease: str | None = None, *, window: dict | None = None) -> None:
+        if lease is not None:
+            self._require_writable_grant(lease, window=window)
+        if self.hub is None:
+            return
+        caller_id, skey = self._caller_identity()
+        outcome = self.hub.try_acquire_lock(
+            resource="foreground_input",
+            agent_id=caller_id,
+            session_key=skey,
+            ttl_s=15,
+            implicit=True,
+        )
+        if not outcome.get("ok"):
+            code = "emergency_stop" if outcome.get("error_code") == "EMERGENCY_STOP" else "LOCK_HELD"
+            raise ActionRejected(
+                str(outcome.get("reason") or "Foreground input lock is held by another agent."),
+                code=code,
+            )
 
     @property
     def used_high_risk_approval(self) -> bool:
@@ -448,13 +527,15 @@ class Desktop:
             windows.append(item)
         return {"windows": windows}
 
-    def select(self, desktop_session: str | None = None, background: bool = False) -> dict:
+    def select(self, desktop_session: str | None = None, background: bool = False, lease_mode: str = "exclusive") -> dict:
         return self._authorize(
-            self.observer.foreground_window(), desktop_session, foreground=True, focus=False, background=background,
+            self.observer.foreground_window(), desktop_session, foreground=True, focus=False,
+            background=background, lease_mode=lease_mode,
         )
 
     def select_window(
         self, reference: str, desktop_session: str | None, focus: bool | None, background: bool = False,
+        lease_mode: str = "exclusive",
     ) -> dict:
         self.require_running()
         self.require_scope("window_grants")
@@ -463,19 +544,29 @@ class Desktop:
                 return self._authorize(
                     window, desktop_session, foreground=False,
                     focus=not background if focus is None else focus, background=background,
+                    lease_mode=lease_mode,
                 )
         raise ActionRejected("Window is unavailable. List windows again or select the foreground window.", code="window_unavailable")
 
     def _authorize(
         self, window: dict | None, desktop_session: str | None, *, foreground: bool, focus: bool, background: bool,
+        lease_mode: str = "exclusive",
     ) -> dict:
         self.require_running()
         self.require_scope("window_grants")
+        if lease_mode not in {"exclusive", "shared_read"}:
+            raise ActionRejected("Unsupported window lease_mode.")
+        if lease_mode == "shared_read" and (not background or focus):
+            raise ActionRejected("lease_mode='shared_read' requires background=True and focus=False.", code="LOCK_HELD")
         full_task = self._full_task(desktop_session) if self.full_access is not None else None
         topology = self._display_topology() if full_task is not None else None
         application = self._window_app(window)
         if application is None:
             raise ActionRejected("The target is unavailable or cannot be controlled.", code="window_unavailable")
+        caller_id, _ = self._caller_identity()
+        self._check_window_lease_conflict(window["hwnd"], lease_mode, caller_id)
+        if focus:
+            self._require_foreground_input_lock()
         if self.control_target is not None:
             self.control_target(window["process"])
         revision = self.application_revision
@@ -538,6 +629,9 @@ class Desktop:
             self._remember_app(application, revision)
         if topology is not None and topology != self._display_topology():
             raise WindowsObservationError("display_topology_changed", "The display layout changed. Select the window again.")
+        self._check_window_lease_conflict(selected["hwnd"], lease_mode, caller_id)
+        if focus:
+            self._require_foreground_input_lock()
         if full_task is not None:
             if focus:
                 self.observer.focus_window(selected["hwnd"], expected=selected)
@@ -546,7 +640,8 @@ class Desktop:
                 self.observer.reject_protected_focus(selected["hwnd"])
         binding = {"display_topology": topology} if topology is not None else {}
         grant = self.authorizations.issue(selected, self.transport, session, policy, background=background,
-                                          application=application, **binding)
+                                          application=application, owner_agent_id=caller_id,
+                                          lease_mode=lease_mode, **binding)
         task = self.authorizations.valid_session(session, self.transport)
         if len(task.application_approvals) < 24:
             task.application_approvals.add(application)
@@ -557,7 +652,7 @@ class Desktop:
         return {
             "lease": grant.token, "desktop_session": session, "title": selected["title"], "process": selected["process"],
             "authorization": policy.mode, "expires_in": lifetime,
-            "background": grant.background,
+            "background": grant.background, "lease_mode": grant.lease_mode,
             "bundled_actions": sorted(grant.bundled_actions),
             "task_actions": sorted(policy.bundled_actions),
             "foreground": is_foreground,
@@ -733,6 +828,7 @@ class Desktop:
         return {**result, "window": self._background_window(lease, window["title"])}
 
     def control_background(self, lease: str, runtime_id: list[int], kind: str, args: dict) -> dict:
+        self._require_writable_grant(lease)
         window = self._background_window(lease)
 
         def check() -> None:
@@ -770,6 +866,7 @@ class Desktop:
         return request_background("perform", {**target, "expected": control, "args": args}, check_authorization)
 
     def focus(self, lease: str) -> dict:
+        self._require_foreground_input_lock(lease)
         grant = self._grant(lease)
         target = self.observer.window_info(grant.window["hwnd"])
         if not target or window_identity(target) != window_identity(grant.window):
@@ -988,6 +1085,7 @@ class Desktop:
 
     def focus_element(self, lease: str, runtime_id: list[int]) -> dict:
         window = self.current(lease)
+        self._require_foreground_input_lock(lease, window=window)
         if not self.observer.focus_element(window["hwnd"], runtime_id):
             raise ActionRejected(
                 "Windows could not verify keyboard focus on that control.", code="focus_unverified", outcome_unknown=True,
@@ -1081,6 +1179,23 @@ class Desktop:
             self._same_geometry(window, self._background_window(lease, window["title"]))
         return result
 
+    def match_template(
+        self, lease: str, image: bytes, metadata: dict, template_path: str,
+        threshold: float = 0.80, scales: list[float] | None = None,
+    ) -> dict:
+        foreground = metadata.get("foreground", True)
+        window = self.current(lease) if foreground else self._background_window(lease)
+        template_bytes = validate_template_path(template_path)
+        result = self.observer.match_template(
+            image, metadata, template_bytes, threshold=threshold, scales=scales,
+            cancelled=self._approval_interrupted,
+        )
+        if foreground:
+            self._same_target(lease, window)
+        else:
+            self._same_geometry(window, self._background_window(lease, window["title"]))
+        return {"status": "ok", **result}
+
     def match(
         self, lease: str, name: str | None, automation_id: str | None, control_type: str | None = None,
         structured: bool = False,
@@ -1123,6 +1238,7 @@ class Desktop:
         control_type: str | None = None,
     ) -> dict:
         window = self.current(lease)
+        self._require_foreground_input_lock(lease, window=window)
         expected = None
         if element_ref is not None:
             if any(value is not None for value in (name, automation_id, runtime_id, control_type)):
@@ -1345,6 +1461,7 @@ class Desktop:
         coord_space: str = "pixel",
     ) -> dict:
         window = self.current(lease)
+        self._require_foreground_input_lock(lease, window=window)
         if coord_space == "normalized_1000":
             x, y = self._normalized_point(self._client_observation_rect(lease, observation, window), x, y)
         events = button_events(button, count)
@@ -1382,6 +1499,7 @@ class Desktop:
         self, lease: str, observation: str, points: list[tuple[int, int]], coord_space: str = "pixel",
     ) -> dict:
         window = self.current(lease)
+        self._require_foreground_input_lock(lease, window=window)
         if coord_space == "normalized_1000":
             rect = self._client_observation_rect(lease, observation, window)
             points = [self._normalized_point(rect, x, y) for x, y in points]
@@ -1425,6 +1543,7 @@ class Desktop:
     def scroll(self, lease: str, steps: int, horizontal: int = 0, x: int | None = None, y: int | None = None,
                observation: str | None = None, coord_space: str = "pixel") -> dict:
         window = self.current(lease)
+        self._require_foreground_input_lock(lease, window=window)
         events = scroll_events(horizontal, steps)
         if coord_space == "normalized_1000":
             if x is None or y is None or observation is None:
@@ -1462,6 +1581,8 @@ class Desktop:
             raise WindowsObservationError("sensitive_window", "The screen point targets a protected field.")
 
     def _send_foreground(self, lease: str, window: dict, events: list, *, chunk=None, verify=None, commit=None) -> None:
+        self._require_foreground_input_lock(lease, window=window)
+
         def validate() -> None:
             self._same_target(lease, window)
             if verify is not None:
@@ -1476,6 +1597,8 @@ class Desktop:
     def click_fixture_tab(self, lease, title, locate, still_authorized, commit, *, browser=None):
         """Deliver one companion click using the existing window input guard."""
         from .tab_leases import BROWSER_IMAGES
+
+        self._require_foreground_input_lock(lease)
 
         def geometry():
             current = self.current(lease)
@@ -1526,6 +1649,7 @@ class Desktop:
         return {"delivered": True}
 
     def _mouse(self, lease: str, window: dict, x: int, y: int, events: list, confirm_point=None, *, commit=None) -> None:
+        self._require_foreground_input_lock(lease, window=window)
         self._check_point(self._same_target(lease, window), x, y)
         if confirm_point is not None and not confirm_point():
             raise ActionRejected("Another control is covering the selected UIA element.", code="point_obscured")
@@ -1552,6 +1676,7 @@ class Desktop:
 
     def type_text(self, lease: str, value: str) -> dict:
         window = self.current(lease)
+        self._require_foreground_input_lock(lease, window=window)
         value = value.replace("\r\n", "\n")
         events = text_events(value)
         before = self.observer.focused_element(window["hwnd"])
@@ -1592,6 +1717,7 @@ class Desktop:
             if not clipboard_enabled:
                 raise ActionRejected("Clipboard tools are disabled in the local V2 settings.")
         window = self.current(lease)
+        self._require_foreground_input_lock(lease, window=window)
         target = self.match(lease, name, automation_id)
         direct_editor = window["process"].casefold() == "notepad.exe" and target.get("control_type") == "Document"
         if target.get("control_type") not in {"Edit", "Document"}:
@@ -1670,6 +1796,7 @@ class Desktop:
         if not enabled:
             raise ActionRejected("Clipboard tools are disabled in the local V2 settings.")
         window = _target(self, lease)
+        self._require_foreground_input_lock(lease, window=window)
         hwnd = window["hwnd"]
         value = value.replace("\r\n", "\n")
         focus = self.observer.focused_element(hwnd, readback=True)
@@ -1728,6 +1855,7 @@ class Desktop:
     def navigate_browser(self, lease: str, url: str) -> dict:
         self.require_scope("browser")
         window = self.current(lease)
+        self._require_foreground_input_lock(lease, window=window)
         if window["process"].lower() != "chrome.exe":
             raise ActionRejected("This operation requires an authorized Chrome window in the foreground.")
         try:
@@ -1787,6 +1915,7 @@ class Desktop:
 
     def press(self, lease: str, key: str, *, expected_focus: tuple | None = None) -> dict:
         window = self.current(lease)
+        self._require_foreground_input_lock(lease, window=window)
         process = window["process"].lower()
         chord = parse_key(key)
         events = key_sequence(chord, browser=process in BROWSERS)
@@ -1892,6 +2021,7 @@ class Desktop:
 
     def set_window_state(self, lease: str, state: str) -> dict:
         window = self.current(lease)
+        self._require_foreground_input_lock(lease, window=window)
         command = {"maximize": 3, "minimize": 6, "restore": 9}[state]
         self._approve_window_action(lease, "window_state", window, "更改窗口状态", state)
         if not user32.ShowWindowAsync(self._same_target(lease, window)["hwnd"], command):

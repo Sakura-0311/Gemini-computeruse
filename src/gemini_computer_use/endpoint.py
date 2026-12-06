@@ -5,7 +5,9 @@ import json
 from pathlib import Path
 
 
-CONFIG_PATH = Path(__file__).resolve().parents[2] / "mcp-endpoint.json"
+_REPO_CONFIG_PATH = Path(__file__).resolve().parents[2] / "mcp-endpoint.json"
+_PKG_CONFIG_PATH = Path(__file__).with_name("mcp-endpoint.json")
+CONFIG_PATH = _REPO_CONFIG_PATH if _REPO_CONFIG_PATH.is_file() else _PKG_CONFIG_PATH
 
 
 @dataclass(frozen=True)

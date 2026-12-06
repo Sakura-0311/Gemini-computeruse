@@ -65,7 +65,11 @@ def _as_path(value: str, workspace_root: Path) -> Path:
 
 def load_policy(path: str | Path | None = None) -> dict[str, Any]:
     """Load and strictly validate policy.json. Fails closed on any defect."""
-    policy_path = Path(path) if path is not None else Path(__file__).resolve().parents[2] / "policy.json"
+    if path is not None:
+        policy_path = Path(path)
+    else:
+        repo_policy = Path(__file__).resolve().parents[2] / "policy.json"
+        policy_path = repo_policy if repo_policy.is_file() else Path(__file__).with_name("default_policy.json")
     try:
         data = json.loads(policy_path.read_text(encoding="utf-8"))
     except (OSError, UnicodeError, json.JSONDecodeError) as error:

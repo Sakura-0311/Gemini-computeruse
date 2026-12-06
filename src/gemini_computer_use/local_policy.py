@@ -35,7 +35,13 @@ def service_policy_path(state: Path) -> Path:
     existing = state / "policy.json"
     if existing.is_file():
         return existing
-    return Path(os.environ["LOCALAPPDATA"]) / "GeminiComputerUse" / "policy.json"
+    unified = Path(os.environ["LOCALAPPDATA"]) / "GeminiComputerUseMCP" / "policy.json"
+    if unified.is_file():
+        return unified
+    legacy = Path(os.environ["LOCALAPPDATA"]) / "GeminiComputerUse" / "policy.json"
+    if legacy.is_file():
+        return legacy
+    return unified
 
 
 def initialize_policy(path: Path) -> None:

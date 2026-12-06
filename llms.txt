@@ -1,0 +1,28 @@
+# Gemini Computer Use MCP (v1.7.5)
+
+> Windows Computer Use MCP server providing window-leased GUI automation, isolated browser sessions, WinRT/RapidOCR, pure-.NET NCC template matching, and dual stdio / Streamable HTTP (OAuth 2.1) transports.
+
+## Installation & Transports
+
+- Local stdio (zero-clone via uvx):
+  `uvx gemini-computer-use-mcp --stdio`
+- Local Streamable HTTP + OAuth 2.1 (Windows desktop console / service):
+  Run `Gemini MCP.exe` or `.venv\Scripts\python.exe -m gemini_computer_use serve` (listens on `http://127.0.0.1:8001/mcp` with optional SSH reverse tunnel).
+- User data & persistence directory:
+  `%LOCALAPPDATA%\GeminiComputerUseMCP\` (isolated from program binaries; preserves `oauth-clients.json`, `policy.json`, `update-state.json`, and `update.log` across upgrades).
+
+## Tool Capabilities & Boundaries
+
+- `safe` mode (default):
+  - Window-scoped UI Automation and WGC/BitBlt capture (`list_windows`, `select_window`, `observe_window`, `read_window_ocr`, `click_element`, `click`, `drag`, `scroll`, `type_text`, `batch_actions`).
+  - `observe_window` supports optional pure-.NET two-stage NCC template matching (`template_path`, `template_threshold`, `template_scales`) strictly inside the leased window capture.
+  - Optional isolated Chromium (`browser_isolated_*`) and bounded file workspace (`workspace_*`).
+- `full` mode (`--access-mode full`, local interactive console confirmation required):
+  - Adds `begin_desktop_session`, `shell_run` (Job Object + UTF-8 PowerShell + `taskkill /T /F` timeout guard), and `filesystem` restricted to configured `data_roots`.
+
+## Security Guardrails
+
+- Every window interaction requires a session-bound `lease` and foreground/target verification; password fields and system/control-plane windows are blocked.
+- Destructive deletions require explicit local confirmation; audit logs (`get_audit_log`) redact tokens, secrets, and untrusted input.
+- Global emergency stop hotkey (`Ctrl+Alt+F11` in safe mode; `Esc` in full access) terminates worker Job Objects immediately.
+- OAuth 2.1 implements RFC 9728/8414/7591, CIMD, PKCE S256, refresh token rotation, and local 6-digit consent binding.

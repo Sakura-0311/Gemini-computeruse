@@ -200,6 +200,63 @@ class NativeShellTests(TestCase):
             ):
                 self.assertEqual(window_security.unelevated_operator(), expected)
 
+    def test_powershell_utf8_chinese_paths_quotes_and_json_roundtrip(self):
+        with TemporaryDirectory() as folder, unelevated_fixture():
+            cn_dir = Path(folder) / "中文测试目录"
+            cn_dir.mkdir()
+            target = cn_dir / "配置文件.txt"
+            target.write_text("内容", encoding="utf-8")
+            command = (
+                f'$p = "{target}"; '
+                '$payload = [ordered]@{ path = $p; exists = (Test-Path -LiteralPath $p); '
+                'msg = "单引号\'内嵌\'与""双引号""中文正常" }; '
+                '[Console]::Write(($payload | ConvertTo-Json -Compress))'
+            )
+            result = shell_pool().run("task", "powershell", command, cn_dir, 8, lambda: True)
+            self.assertEqual((result["status"], result["exit_code"]), ("completed", 0))
+            parsed = json.loads(result["stdout"])
+            self.assertEqual(parsed["path"], str(target))
+            self.assertTrue(parsed["exists"])
+            self.assertEqual(parsed["msg"], '单引号\'内嵌\'与"双引号"中文正常')
+
+    def test_powershell_large_script_uses_bom_file_channel_and_cleans_up(self):
+        with TemporaryDirectory() as folder, unelevated_fixture():
+            import tempfile
+            before_ps1 = set(Path(tempfile.gettempdir()).glob("gcu-ps-*.ps1"))
+            padding = "# 中文注释填充\n" * 2400  # >32KB in UTF-8, >60KB in UTF-16-LE base64
+            command = padding + '$x = "大脚本UTF8测试成功"; [Console]::Write($x)'
+            self.assertGreater(len(command.encode("utf-8")), 30 * 1024)
+            seen_lines = []
+            original_prepare = native._prepare_command
+
+            def spy_prepare(engine, cmd, system):
+                img, line, temp_path = original_prepare(engine, cmd, system)
+                seen_lines.append((line, temp_path))
+                return img, line, temp_path
+
+            with patch.object(native, "_prepare_command", side_effect=spy_prepare):
+                result = shell_pool().run("task", "powershell", command, Path(folder), 8, lambda: True)
+
+            self.assertEqual((result["status"], result["exit_code"]), ("completed", 0))
+            self.assertEqual(result["stdout"], "大脚本UTF8测试成功")
+            self.assertEqual(len(seen_lines), 1)
+            line, temp_path = seen_lines[0]
+            self.assertIn(" -File ", line)
+            self.assertIsNotNone(temp_path)
+            self.assertFalse(temp_path.exists())
+            after_ps1 = set(Path(tempfile.gettempdir()).glob("gcu-ps-*.ps1"))
+            self.assertEqual(after_ps1 - before_ps1, set())
+
+    def test_timeout_triggers_taskkill_tree_and_kills_grandchildren(self):
+        with TemporaryDirectory() as folder, unelevated_fixture():
+            script = sleep_child() + "[Console]::WriteLine($p.Id); Start-Sleep 30"
+            with patch.object(native, "_taskkill_tree", wraps=native._taskkill_tree) as taskkill_spy:
+                result = shell_pool().run("task", "powershell", script, Path(folder), 2, lambda: True)
+            self.assertEqual((result["status"], result["exit_code"], result["outcome"]), ("timed_out", None, "unknown"))
+            taskkill_spy.assert_called()
+            child_pid = int(result["stdout"].strip().splitlines()[0])
+            self.assertFalse(alive(child_pid))
+
 
 class FileHandleTests(TestCase):
     def setUp(self):
@@ -404,7 +461,7 @@ class PrivateMcpPhaseTwoTests(TestCase):
             client = Client(runtime.port, runtime.credential)
             try:
                 names = {item["name"] for item in client.result("tools/list", {})["tools"]}
-                self.assertEqual(len(names), 55)
+                self.assertEqual(len(names), 60)
                 self.assertTrue({"shell_run", "filesystem"}.isdisjoint(names))
                 with self.assertRaisesRegex(ActionRejected, "full-access"):
                     runtime.controls.shell_run("task", "cmd", "echo denied", None, None)

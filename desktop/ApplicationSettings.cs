@@ -34,10 +34,10 @@ namespace GeminiMcpDesktop
             this.root = root;
             path = Path.Combine(root, ".state", "desktop-applications.json");
             Owner = owner;
-            Title = "管理附加应用";
+            Title = I18n.T("app_dlg.title");
             WindowStartupLocation = WindowStartupLocation.CenterOwner;
-            Width = Math.Min(540, Math.Max(270, SystemParameters.WorkArea.Width - 28));
-            Height = Math.Min(390, Math.Max(250, SystemParameters.WorkArea.Height - 28));
+            Width = Math.Min(560, Math.Max(280, SystemParameters.WorkArea.Width - 28));
+            Height = Math.Min(410, Math.Max(260, SystemParameters.WorkArea.Height - 28));
             ShowInTaskbar = false;
             FontFamily = owner.FontFamily;
             Background = Paint.Brush("#F3F1E8");
@@ -46,7 +46,7 @@ namespace GeminiMcpDesktop
 
             var page = new DockPanel { Margin = new Thickness(19) };
             var intro = new TextBlock {
-                Text = "允许选择指定应用的已打开窗口。授权设置仍决定任务可执行的操作。新增或移除应用会撤销当前任务授权。",
+                Text = I18n.T("app_dlg.intro"),
                 TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 9)
             };
             DockPanel.SetDock(intro, Dock.Top);
@@ -59,9 +59,9 @@ namespace GeminiMcpDesktop
             actions.Children.Add(notice);
             var row = new WrapPanel();
             actions.Children.Add(row);
-            add = SettingsButton("选取并允许应用…", buttonStyle);
-            remove = SettingsButton("移除所选应用", buttonStyle);
-            var close = SettingsButton("关闭", buttonStyle);
+            add = SettingsButton(I18n.T("app_dlg.add"), buttonStyle);
+            remove = SettingsButton(I18n.T("app_dlg.remove"), buttonStyle);
+            var close = SettingsButton(I18n.T("app_dlg.close"), buttonStyle);
             close.IsCancel = true;
             add.Click += AddApplication;
             remove.Click += RemoveApplication;
@@ -69,7 +69,7 @@ namespace GeminiMcpDesktop
             row.Children.Add(remove);
             row.Children.Add(close);
 
-            AutomationProperties.SetName(applications, "已允许的附加应用");
+            AutomationProperties.SetName(applications, I18n.T("app_dlg.list_name"));
             applications.SelectionChanged += delegate { remove.IsEnabled = !checking && applications.SelectedItem != null; };
             applications.SetValue(ScrollViewer.HorizontalScrollBarVisibilityProperty, ScrollBarVisibility.Auto);
             page.Children.Add(applications);
@@ -92,7 +92,7 @@ namespace GeminiMcpDesktop
             {
                 var entries = ReadEntries();
                 applications.ItemsSource = entries.Keys.OrderBy(item => item, StringComparer.OrdinalIgnoreCase).ToArray();
-                notice.Text = feedback ?? (entries.Count == 0 ? "尚未允许附加应用。" : "");
+                notice.Text = feedback ?? (entries.Count == 0 ? I18n.T("app_dlg.empty") : "");
                 add.IsEnabled = entries.Count < MaximumApps;
                 remove.IsEnabled = applications.SelectedItem != null;
             }
@@ -100,7 +100,7 @@ namespace GeminiMcpDesktop
             {
                 if (!Expected(error))
                     throw;
-                notice.Text = "本机附加应用名单无法读取。";
+                notice.Text = I18n.T("app_dlg.load_failed");
                 add.IsEnabled = remove.IsEnabled = false;
             }
         }
@@ -108,14 +108,14 @@ namespace GeminiMcpDesktop
         private async void AddApplication(object sender, RoutedEventArgs e)
         {
             var picker = new Microsoft.Win32.OpenFileDialog {
-                Title = "选择要允许的本机应用",
-                Filter = "Windows 应用程序 (*.exe)|*.exe", CheckFileExists = true, Multiselect = false,
+                Title = I18n.T("app_dlg.pick_title"),
+                Filter = I18n.T("app_dlg.pick_filter"), CheckFileExists = true, Multiselect = false,
             };
             if (picker.ShowDialog(this) != true)
                 return;
             checking = true;
             add.IsEnabled = remove.IsEnabled = false;
-            notice.Text = "正在核验应用身份…";
+            notice.Text = I18n.T("app_dlg.verifying");
             try
             {
                 var entry = await Task.Run(() => Verify(picker.FileName));
@@ -128,7 +128,7 @@ namespace GeminiMcpDesktop
                         throw new InvalidDataException();
                     entries[entry.Key] = entry.Value;
                 });
-                Reload("已允许此应用的已打开窗口。");
+                Reload(I18n.T("app_dlg.added"));
             }
             catch (Exception error)
             {
@@ -136,7 +136,7 @@ namespace GeminiMcpDesktop
                 if (!Expected(error))
                     throw;
                 if (!closed)
-                    Reload("无法允许该文件。请选择固定磁盘上的普通 Windows 图形应用。");
+                    Reload(I18n.T("app_dlg.add_failed"));
             }
         }
 
@@ -148,13 +148,13 @@ namespace GeminiMcpDesktop
             try
             {
                 Change(entries => entries.Remove(selected));
-                Reload("已移除该应用。");
+                Reload(I18n.T("app_dlg.removed"));
             }
             catch (Exception error)
             {
                 if (!Expected(error))
                     throw;
-                Reload("未能移除，名单没有保存。");
+                Reload(I18n.T("app_dlg.remove_failed"));
             }
         }
 

@@ -1,5 +1,26 @@
 # Gemini-computeruse
 
+<!-- mcp-name: io.github.Sakura-0311/gemini-computer-use-mcp -->
+
+## Multi-Language Downloads & Guides / 多语言版本下载与快速指南
+
+Each GitHub Release provides 9 standalone Windows x64 ZIP packages (`Gemini-Computer-Use-MCP-v<version>-win64-<locale>.zip`) with localized `README.md` / `QuickStart.txt` and `package-locale.json`. You can also switch between all 9 languages at runtime in `Gemini MCP.exe` (persisted in `%LOCALAPPDATA%\GeminiComputerUseMCP\ui-preferences.json`), and auto-updates automatically match your active locale with fallback to `en-US` and `SHA256SUMS.txt` verification.
+
+| Language | Locale (BCP-47) | Windows ZIP Pattern | Onboarding Guide |
+| --- | --- | --- | --- |
+| 简体中文 | `zh-CN` | `Gemini-Computer-Use-MCP-v<ver>-win64-zh-CN.zip` | [docs/locales/README.zh-CN.md](docs/locales/README.zh-CN.md) |
+| 繁體中文 | `zh-TW` | `Gemini-Computer-Use-MCP-v<ver>-win64-zh-TW.zip` | [docs/locales/README.zh-TW.md](docs/locales/README.zh-TW.md) |
+| English | `en-US` | `Gemini-Computer-Use-MCP-v<ver>-win64-en-US.zip` | [docs/locales/README.en-US.md](docs/locales/README.en-US.md) |
+| 日本語 | `ja-JP` | `Gemini-Computer-Use-MCP-v<ver>-win64-ja-JP.zip` | [docs/locales/README.ja-JP.md](docs/locales/README.ja-JP.md) |
+| 한국어 | `ko-KR` | `Gemini-Computer-Use-MCP-v<ver>-win64-ko-KR.zip` | [docs/locales/README.ko-KR.md](docs/locales/README.ko-KR.md) |
+| Français | `fr-FR` | `Gemini-Computer-Use-MCP-v<ver>-win64-fr-FR.zip` | [docs/locales/README.fr-FR.md](docs/locales/README.fr-FR.md) |
+| Deutsch | `de-DE` | `Gemini-Computer-Use-MCP-v<ver>-win64-de-DE.zip` | [docs/locales/README.de-DE.md](docs/locales/README.de-DE.md) |
+| Italiano | `it-IT` | `Gemini-Computer-Use-MCP-v<ver>-win64-it-IT.zip` | [docs/locales/README.it-IT.md](docs/locales/README.it-IT.md) |
+| Русский | `ru-RU` | `Gemini-Computer-Use-MCP-v<ver>-win64-ru-RU.zip` | [docs/locales/README.ru-RU.md](docs/locales/README.ru-RU.md) |
+
+- **Download Latest Release**: <https://github.com/Sakura-0311/Gemini-computeruse/releases/latest>
+- **PyPI / `--stdio` CLI**: `pip install gemini-computer-use-mcp` -> `gemini-computer-use-mcp --stdio`
+
 ## 完全访问 Phase 2（本地开发）
 
 完全访问与安全日常共用本机 MCP 入口 `127.0.0.1:8001/mcp` 和现有 V2 SSH 转发 `127.0.0.1:18001 → 127.0.0.1:8001`。在桌面控制台切换模式并启动；直接在可见 Windows Console Host 中启动时可传 `--access-mode full`，或设置 `GEMINI_MCP_ACCESS_MODE=full`。默认模式为 `safe`。完全访问仍要求本机确认、非提权会话、每次启动生成的一次性 Bearer 凭据，并保留全局单键 `Esc` 急停。两个模式互斥，不再有 `19451` 服务或独立隧道。
@@ -188,63 +209,3 @@ P0-b 的独立客户端凭据模式默认为关闭。可在本机交互终端用
 2. 支持 RFC 9728（`/.well-known/oauth-protected-resource`）、RFC 8414（`/.well-known/oauth-authorization-server`）、RFC 7591 动态客户端注册（`/register`）、CIMD、PKCE（仅 `S256`）、Resource Indicators（RFC 8707）与 `iss` 参数（RFC 9207）。
 3. 授权确认页（`/authorize`）强制要求用户显式批准并输入 **6 位一次性验证码**，防止公网链接泄露后被远程静默同意。完全访问模式的验证码显示在可见服务控制台；安全日常模式通过桌面 UI 启动时，验证码保存在本机 `.state/oauth-pending.json` 的 `local_code` 字段，有效期 300 秒。
 4. `safe` 模式下 `refresh_token` 经 DPAPI 加密持久化并支持轮换；`full` 模式下所有 OAuth Token 仅驻留内存，重启即失效。
-
-
-## 公网反向代理配置（以 Caddy 为例）
-
-如果你通过子路径前缀对外暴露 MCP 服务，**必须同时转发 OAuth 发现与授权端点**，并确保**不要在 `/mcp` 路由上覆盖 `Authorization` 请求头**，否则客户端虽然能看到 `401` 挑战，但无法完成 OAuth 授权或透传动态 Bearer Token。
-
-> 以下 `/your-prefix` 为占位符，请替换为你在本机配置的真实路径前缀，切勿将真实前缀或凭据公开提交。
-
-```caddyfile
-# 1. 转发 MCP 主路径（切勿添加 header_up Authorization 覆盖）
-@mcp_main path /your-prefix/*
-handle @mcp_main {
-    reverse_proxy 127.0.0.1:18001 {
-        flush_interval -1
-    }
-}
-
-# 2. 转发 OAuth 元数据与授权端点（按实际端点路径补齐）
-@mcp_oauth path /.well-known/oauth-protected-resource* /.well-known/oauth-authorization-server* /authorize /token /register
-handle @mcp_oauth {
-    reverse_proxy 127.0.0.1:18001 {
-        flush_interval -1
-    }
-}
-```
-
-若你的原配置使用 handle_path 剥离前缀，请保持主路径的 handle_path 不变，仅单独新增上述 @mcp_oauth 的 handle 转发块；flush_interval -1 用于保证流式响应低延迟。
-
-常见问题排查（FAQ）
-
-1. 首次打开客户端提示“未找到本机 V2 环境或公网配置”且“启动 MCP”按钮置灰，底部报 config.toml 读取失败
-
-原因：尚未完成本地初始化部署、解压目录不完整，或当前工作目录下缺少/无权读取 config.toml。
-
-解决：
-
-确认压缩包已完整解压到本地非临时目录（避免直接在压缩包内双击运行）。
-
-按 Quick Start 先执行初始化/部署脚本，生成本机运行环境与 config.toml。
-
-检查 config.toml 是否存在、格式是否完整以及当前用户是否具备读取权限，修复后重启客户端。
-
-2. 控制台显示“公网已验证（绿灯）”，但 Gemini 端调用一直返回 401 Unauthorized
-
-原因：控制台绿灯仅代表公网 /mcp 可达并返回了预期的 401 + Bearer 挑战；若反代漏转 .well-known / OAuth 路径，或在反代层覆盖了 Authorization 请求头，客户端就无法完成 OAuth 发现与鉴权。
-
-排查：
-
-浏览器或 curl 访问公网 /.well-known/oauth-protected-resource 与 /.well-known/oauth-authorization-server，确认均返回 200 application/json 而非 404。
-
-检查 Caddy/Nginx 的 /mcp 路由中是否残留固定 Authorization 请求头覆盖，如有请立即移除并重载配置。
-
-修改后在 Gemini 端重新发起 OAuth 授权，并按本机控制台弹窗确认；若使用手动 Bearer 模式，需确保填入的是本次启动生成的最新凭据（服务重启后旧凭据会失效）。
-
-## 鸣谢
-
-本项目在设计与实现上受益于以下开源项目，特此鸣谢：
-
-- [LXG1218/auto-computer](https://github.com/LXG1218/auto-computer)：电脑自动化操控的思路与实践参考
-- [Windows-MCP](https://github.com/CursorTouch/Windows-MCP)：Windows 桌面 MCP 服务的先行实现

@@ -129,22 +129,114 @@
         <Style x:Key="PrimaryButton" TargetType="Button" BasedOn="{StaticResource PlainButton}">
             <Setter Property="Background" Value="{StaticResource Accent}"/>
             <Setter Property="Foreground" Value="{StaticResource AccentInk}"/>
-            <Setter Property="Height" Value="48"/>
-            <Setter Property="Width" Value="162"/>
+            <Setter Property="MinHeight" Value="48"/>
+            <Setter Property="MinWidth" Value="162"/>
+            <Setter Property="Padding" Value="18,8,18,8"/>
             <Setter Property="FontSize" Value="15"/>
         </Style>
         <Style x:Key="SecondaryButton" TargetType="Button" BasedOn="{StaticResource PlainButton}">
             <Setter Property="Background" Value="#EBEFE2"/>
             <Setter Property="BorderBrush" Value="#DDE3D3"/>
-            <Setter Property="Height" Value="44"/>
-            <Setter Property="Width" Value="112"/>
+            <Setter Property="MinHeight" Value="44"/>
+            <Setter Property="MinWidth" Value="112"/>
+            <Setter Property="Padding" Value="14,6,14,6"/>
         </Style>
         <Style x:Key="GhostOnDark" TargetType="Button" BasedOn="{StaticResource PlainButton}">
             <Setter Property="Background" Value="#00000000"/>
             <Setter Property="BorderBrush" Value="#4F7C66"/>
             <Setter Property="Foreground" Value="#E4EFE1"/>
-            <Setter Property="Height" Value="48"/>
-            <Setter Property="Width" Value="112"/>
+            <Setter Property="MinHeight" Value="48"/>
+            <Setter Property="MinWidth" Value="112"/>
+            <Setter Property="Padding" Value="16,8,16,8"/>
+        </Style>
+        <Style x:Key="CompactLanguageCombo" TargetType="ComboBox">
+            <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+            <Setter Property="Background" Value="#EBEFE2"/>
+            <Setter Property="BorderBrush" Value="#DDE3D3"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Height" Value="34"/>
+            <Setter Property="MinWidth" Value="108"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="SnapsToDevicePixels" Value="True"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="shell:WindowChrome.IsHitTestVisibleInChrome" Value="True"/>
+            <Setter Property="ItemContainerStyle">
+                <Setter.Value>
+                    <Style TargetType="ComboBoxItem">
+                        <Setter Property="Padding" Value="10,6,14,6"/>
+                        <Setter Property="FontSize" Value="12"/>
+                        <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+                        <Setter Property="Cursor" Value="Hand"/>
+                        <Setter Property="Template">
+                            <Setter.Value>
+                                <ControlTemplate TargetType="ComboBoxItem">
+                                    <Border x:Name="ItemBorder" Background="Transparent" CornerRadius="7" Padding="{TemplateBinding Padding}" Margin="2,1,2,1">
+                                        <ContentPresenter VerticalAlignment="Center"/>
+                                    </Border>
+                                    <ControlTemplate.Triggers>
+                                        <Trigger Property="IsMouseOver" Value="True">
+                                            <Setter TargetName="ItemBorder" Property="Background" Value="#EBEFE2"/>
+                                        </Trigger>
+                                        <Trigger Property="IsSelected" Value="True">
+                                            <Setter TargetName="ItemBorder" Property="Background" Value="#E0F2A3"/>
+                                            <Setter Property="FontWeight" Value="SemiBold"/>
+                                        </Trigger>
+                                    </ControlTemplate.Triggers>
+                                </ControlTemplate>
+                            </Setter.Value>
+                        </Setter>
+                    </Style>
+                </Setter.Value>
+            </Setter>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ComboBox">
+                        <Grid>
+                            <ToggleButton x:Name="ToggleButton" Focusable="False" IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}" ClickMode="Press" Cursor="Hand">
+                                <ToggleButton.Template>
+                                    <ControlTemplate TargetType="ToggleButton">
+                                        <Border x:Name="Border" Background="{Binding Background, RelativeSource={RelativeSource AncestorType=ComboBox}}"
+                                                BorderBrush="{Binding BorderBrush, RelativeSource={RelativeSource AncestorType=ComboBox}}"
+                                                BorderThickness="{Binding BorderThickness, RelativeSource={RelativeSource AncestorType=ComboBox}}"
+                                                CornerRadius="10" Padding="10,0,9,0">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+                                                <ContentPresenter Grid.Column="0" VerticalAlignment="Center" HorizontalAlignment="Left"
+                                                                  Content="{Binding SelectionBoxItem, RelativeSource={RelativeSource AncestorType=ComboBox}}"
+                                                                  ContentTemplate="{Binding SelectionBoxItemTemplate, RelativeSource={RelativeSource AncestorType=ComboBox}}"
+                                                                  ContentStringFormat="{Binding SelectionBoxItemStringFormat, RelativeSource={RelativeSource AncestorType=ComboBox}}"
+                                                                  Margin="0,0,8,0"/>
+                                                <Path Grid.Column="1" Data="M 1,1 L 4.5,4.5 L 8,1" Stroke="#365747" StrokeThickness="1.3"
+                                                      StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                                                      Width="9" Height="5" Stretch="Uniform" VerticalAlignment="Center"/>
+                                            </Grid>
+                                        </Border>
+                                        <ControlTemplate.Triggers>
+                                            <Trigger Property="IsMouseOver" Value="True">
+                                                <Setter TargetName="Border" Property="BorderBrush" Value="#B9C3B4"/>
+                                            </Trigger>
+                                        </ControlTemplate.Triggers>
+                                    </ControlTemplate>
+                                </ToggleButton.Template>
+                            </ToggleButton>
+                            <Popup x:Name="Popup" Placement="Bottom" IsOpen="{TemplateBinding IsDropDownOpen}" AllowsTransparency="True" Focusable="False" PopupAnimation="Slide">
+                                <Border Margin="0,4,0,0" MinWidth="{TemplateBinding ActualWidth}" MaxHeight="320"
+                                        Background="{StaticResource Paper}" BorderBrush="{StaticResource LineStrong}"
+                                        BorderThickness="1" CornerRadius="10" Padding="3">
+                                    <ScrollViewer SnapsToDevicePixels="True" VerticalScrollBarVisibility="Auto">
+                                        <StackPanel IsItemsHost="True" KeyboardNavigation.DirectionalNavigation="Contained"/>
+                                    </ScrollViewer>
+                                </Border>
+                            </Popup>
+                        </Grid>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
         </Style>
 
         <!-- Permission scope pill: replaces the stock checkbox -->
@@ -157,7 +249,7 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="ToggleButton">
-                        <Border x:Name="Pill" CornerRadius="16" Padding="11,0,13,0" Height="32"
+                        <Border x:Name="Pill" CornerRadius="16" Padding="11,5,13,5" MinHeight="32"
                                 Background="#F5F6ED" BorderBrush="#E2E6D8" BorderThickness="1">
                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                 <Border x:Name="Mark" Width="14" Height="14" CornerRadius="7" Margin="0,0,8,0"
@@ -203,14 +295,18 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="CheckBox">
-                        <StackPanel Orientation="Horizontal" Background="Transparent">
+                        <Grid Background="Transparent">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
                             <Border x:Name="Track" Width="40" Height="22" CornerRadius="11" Background="#DCE0D3"
                                     VerticalAlignment="Center">
                                 <Border x:Name="Knob" Width="16" Height="16" CornerRadius="8" Background="#FCFCF6"
                                         HorizontalAlignment="Left" Margin="3,0,0,0"/>
                             </Border>
-                            <ContentPresenter Margin="12,0,0,0" VerticalAlignment="Center"/>
-                        </StackPanel>
+                            <ContentPresenter Grid.Column="1" Margin="12,0,0,0" VerticalAlignment="Center"/>
+                        </Grid>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsChecked" Value="True">
                                 <Setter TargetName="Track" Property="Background" Value="#2F5B45"/>
@@ -230,6 +326,7 @@
         <!-- Segmented mode switch segment -->
         <Style x:Key="SegmentButton" TargetType="Button" BasedOn="{StaticResource PlainButton}">
             <Setter Property="Height" Value="40"/>
+            <Setter Property="Padding" Value="12,0,12,0"/>
             <Setter Property="FontSize" Value="13"/>
             <Setter Property="Background" Value="Transparent"/>
             <Setter Property="BorderBrush" Value="Transparent"/>
@@ -262,7 +359,7 @@
                 <StackPanel Margin="12,0,0,0" VerticalAlignment="Center">
                     <TextBlock Text="Gemini MCP" FontFamily="Segoe UI Variable Display, Segoe UI"
                                FontSize="15" FontWeight="Bold"/>
-                    <TextBlock Text="连接控制台" FontSize="10.5" Margin="0,2,0,0" Foreground="{StaticResource Muted}"/>
+                    <TextBlock x:Name="HeaderSubtitle" Text="连接控制台" FontSize="10.5" Margin="0,2,0,0" Foreground="{StaticResource Muted}"/>
                 </StackPanel>
                 <Border x:Name="HeaderModeChip" Margin="16,0,0,0" CornerRadius="11" Height="23" Padding="10,0,11,0"
                         VerticalAlignment="Center" Background="#E7EDE0" BorderBrush="#D6DDCB" BorderThickness="1">
@@ -274,8 +371,16 @@
                 </Border>
             </StackPanel>
             <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                <Button x:Name="AuthorizationButton" Style="{StaticResource PlainButton}" Width="104" Height="34"
+                <ComboBox x:Name="LanguageSelector" Style="{StaticResource CompactLanguageCombo}"
+                          Margin="0,0,8,0" DisplayMemberPath="NativeName" SelectedValuePath="Code" TabIndex="2"/>
+                <Button x:Name="UpdateButton" Style="{StaticResource PlainButton}" Height="34" Padding="11,0,11,0"
                         Margin="0,0,8,0" Background="#EBEFE2" BorderBrush="#DDE3D3"
+                        TabIndex="3" shell:WindowChrome.IsHitTestVisibleInChrome="True"
+                        AutomationProperties.Name="检查或安装更新">
+                    <TextBlock x:Name="UpdateLabel" Text="检查更新" FontSize="12" VerticalAlignment="Center"/>
+                </Button>
+                <Button x:Name="AuthorizationButton" Style="{StaticResource PlainButton}" MinWidth="40" Height="34"
+                        Padding="12,0,12,0" Margin="0,0,8,0" Background="#EBEFE2" BorderBrush="#DDE3D3"
                         TabIndex="4" shell:WindowChrome.IsHitTestVisibleInChrome="True"
                         AutomationProperties.Name="桌面授权设置">
                     <StackPanel Orientation="Horizontal">
@@ -325,7 +430,7 @@
                         </Border>
                         <Grid x:Name="TraceHost" HorizontalAlignment="Right" Width="400" Margin="0,1,1,1"
                               ClipToBounds="True" IsHitTestVisible="False"/>
-                        <StackPanel x:Name="HeroContent" Margin="32,26,24,22" Width="392" HorizontalAlignment="Left">
+                        <StackPanel x:Name="HeroContent" Margin="32,26,24,22" MaxWidth="540" HorizontalAlignment="Left">
                             <StackPanel Orientation="Horizontal">
                                 <Border x:Name="StatusBadge" HorizontalAlignment="Left" CornerRadius="13"
                                         Background="#315648" Height="27" Padding="10,0,12,0">
@@ -342,10 +447,10 @@
                                 </Border>
                             </StackPanel>
                             <TextBlock x:Name="HeroTitle" Text="连接你的电脑" Margin="0,14,0,0" FontSize="40"
-                                       FontWeight="SemiBold" Foreground="#F7F9EB"/>
+                                       FontWeight="SemiBold" Foreground="#F7F9EB" TextWrapping="Wrap"/>
                             <TextBlock x:Name="HeroDescription" Text="启动后，Gemini 可通过专用隧道连接这台电脑。"
                                        Margin="0,8,0,0" FontSize="13.5" Foreground="#C8DACD"
-                                       TextWrapping="Wrap" MaxWidth="392" HorizontalAlignment="Left" MinHeight="38"/>
+                                       TextWrapping="Wrap" MaxWidth="520" HorizontalAlignment="Left" MinHeight="38"/>
                             <Border x:Name="FullAccessNotice" Margin="0,8,0,0" CornerRadius="11" Padding="12,8,12,8"
                                     Background="#3A1E0C" BorderBrush="#7A441A" BorderThickness="1"
                                     Visibility="Collapsed">
@@ -356,7 +461,7 @@
                                               StrokeStartLineCap="Round" StrokeEndLineCap="Round"
                                               Width="12" Height="11" Stretch="Uniform" VerticalAlignment="Center"
                                               Margin="0,0,8,0"/>
-                                        <TextBlock Text="完全访问 · 高权限" FontSize="12" FontWeight="SemiBold"
+                                        <TextBlock x:Name="FullAccessNoticeTitle" Text="完全访问 · 高权限" FontSize="12" FontWeight="SemiBold"
                                                    Foreground="#FFD9A0" VerticalAlignment="Center"/>
                                     </StackPanel>
                                     <TextBlock x:Name="FullAccessNoticeText" Margin="0,4,0,0" FontSize="11.5"
@@ -398,7 +503,7 @@
                             <Border x:Name="AddressCard" CornerRadius="16" Padding="24,16,24,16"
                                 VerticalAlignment="Top" BorderBrush="{StaticResource Line}" BorderThickness="1" Background="{StaticResource Paper}">
                             <StackPanel>
-                                <TextBlock Text="MCP 地址" FontSize="17" FontWeight="SemiBold"/>
+                                <TextBlock x:Name="AddressTitle" Text="MCP 地址" FontSize="17" FontWeight="SemiBold"/>
                                 <TextBlock x:Name="AddressHint" Text="将此地址粘贴到 Gemini 的 MCP 配置。"
                                            FontSize="12" Margin="0,4,0,12" Foreground="{StaticResource Muted}" TextWrapping="Wrap"/>
                                 <Grid x:Name="AddressRow">
@@ -431,13 +536,13 @@
                                                      AutomationProperties.Name="MCP 完整 HTTPS 地址"/>
                                         </Grid>
                                     </Border>
-                                    <StackPanel Grid.Row="1" Grid.Column="0" Grid.ColumnSpan="2" x:Name="AddressActions"
-                                                Orientation="Horizontal" HorizontalAlignment="Left">
-                                        <Button x:Name="RevealButton" Style="{StaticResource SecondaryButton}" Width="96" Height="44" Margin="0,0,8,0" TabIndex="1"
+                                    <WrapPanel Grid.Row="1" Grid.Column="0" Grid.ColumnSpan="2" x:Name="AddressActions"
+                                                HorizontalAlignment="Left">
+                                        <Button x:Name="RevealButton" Style="{StaticResource SecondaryButton}" MinWidth="96" MinHeight="44" Margin="0,0,8,4" TabIndex="1"
                                                 AutomationProperties.Name="显示完整 MCP 地址">
                                             <TextBlock x:Name="RevealLabel" Text="显示地址" FontSize="12.5"/>
                                         </Button>
-                                        <Button x:Name="CopyButton" Style="{StaticResource SecondaryButton}" TabIndex="3" AutomationProperties.Name="复制 MCP 地址">
+                                        <Button x:Name="CopyButton" Style="{StaticResource SecondaryButton}" Margin="0,0,0,4" TabIndex="3" AutomationProperties.Name="复制 MCP 地址">
                                             <StackPanel Orientation="Horizontal">
                                                 <Path x:Name="CopyIcon" Data="M 4,1 H 11 V 9 H 4 Z M 2,4 H 1 V 12 H 8 V 11"
                                                       Stroke="#315346" StrokeThickness="1.25" StrokeLineJoin="Round" Width="13" Height="13"
@@ -445,7 +550,7 @@
                                                 <TextBlock x:Name="CopyLabel" Text="复制地址" FontSize="12.5"/>
                                             </StackPanel>
                                         </Button>
-                                    </StackPanel>
+                                    </WrapPanel>
                                 </Grid>
                                 <TextBlock x:Name="AddressFeedback" Text="此地址含访问凭据，请妥善保管。"
                                            Margin="0,10,0,0" FontSize="11.5" Foreground="{StaticResource Muted}"
@@ -532,10 +637,50 @@
                                       Stroke="#365747" StrokeThickness="1.1" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                             </Border>
                             <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                                <TextBlock Text="最近 Gemini 请求" FontSize="13" FontWeight="SemiBold"/>
+                                <TextBlock x:Name="ConnectorTitle" Text="最近 Gemini 请求" FontSize="13" FontWeight="SemiBold"/>
                                 <TextBlock x:Name="ConnectorStatus" FontSize="11" Margin="0,3,0,0"
-                                           Foreground="{StaticResource Muted}" TextWrapping="Wrap" MaxHeight="30"
-                                           TextTrimming="CharacterEllipsis"/>
+                                           Foreground="{StaticResource Muted}" TextWrapping="Wrap" MaxHeight="48"
+                                           TextTrimming="CharacterEllipsis"
+                                           ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+                            </StackPanel>
+                        </Grid>
+                    </Border>
+
+                    <Border x:Name="CoordinationCard" Margin="0,12,0,0"
+                            BorderBrush="{StaticResource Line}" BorderThickness="1"
+                            CornerRadius="13" Background="{StaticResource Surface}" Padding="16,12,16,12">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <Border Width="32" Height="32" CornerRadius="9" Background="#E8EDE0" Margin="0,0,12,0" VerticalAlignment="Top">
+                                <Path Data="M 2,4 C 2,2.2 5.5,2.2 5.5,4 C 5.5,5.8 2,5.8 2,4 Z M 8.5,4 C 8.5,2.2 12,2.2 12,4 C 12,5.8 8.5,5.8 8.5,4 Z M 1,10.5 C 1,8 6.5,8 6.5,10.5 M 7.5,10.5 C 7.5,8 13,8 13,10.5"
+                                      Width="14" Height="13" Stretch="Uniform"
+                                      Stroke="#365747" StrokeThickness="1.15" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                      HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            </Border>
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,10,0">
+                                <TextBlock x:Name="CoordinationTitle" Text="多 Agent 协同" FontSize="13" FontWeight="SemiBold"/>
+                                <TextBlock x:Name="CoordinationSummary" Text="本地协调守护进程未运行" FontSize="11.5" FontWeight="SemiBold"
+                                           Margin="0,3,0,0" Foreground="{StaticResource Muted}" TextWrapping="Wrap"/>
+                                <TextBlock x:Name="CoordinationDetails" FontSize="11" Margin="0,2,0,0"
+                                           Foreground="{StaticResource Muted}" TextWrapping="Wrap" MaxHeight="64"
+                                           TextTrimming="CharacterEllipsis"
+                                           ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+                            </StackPanel>
+                            <StackPanel Grid.Column="2" VerticalAlignment="Center" Margin="4,0,0,0">
+                                <Button x:Name="ReleaseAllLocksButton" Style="{StaticResource SecondaryButton}"
+                                        MinWidth="0" MinHeight="30" Padding="10,4,10,4" Margin="0,0,0,5"
+                                        IsEnabled="False" AutomationProperties.Name="释放多 Agent 协同资源锁">
+                                    <TextBlock x:Name="ReleaseAllLocksLabel" Text="一键释放全部锁" FontSize="11"/>
+                                </Button>
+                                <Button x:Name="CancelAllDispatchesButton" Style="{StaticResource SecondaryButton}"
+                                        MinWidth="0" MinHeight="30" Padding="10,4,10,4"
+                                        IsEnabled="False" AutomationProperties.Name="中止所有正在运行的 CLI 派活进程">
+                                    <TextBlock x:Name="CancelAllDispatchesLabel" Text="中止全部派活" FontSize="11"/>
+                                </Button>
                             </StackPanel>
                         </Grid>
                     </Border>
@@ -549,16 +694,17 @@
                                 <Grid.RowDefinitions>
                                     <RowDefinition Height="Auto"/>
                                     <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="Auto"/>
                                 </Grid.RowDefinitions>
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBlock Grid.Row="0" Grid.Column="0" Text="运行模式" FontSize="17" FontWeight="SemiBold"
-                                           VerticalAlignment="Center"/>
-                                <Border x:Name="ModeSwitchHost" Grid.Row="0" Grid.Column="1" Width="264" Height="46" CornerRadius="13"
+                                <TextBlock x:Name="ModeTitle" Grid.Row="0" Grid.Column="0" Text="运行模式" FontSize="17" FontWeight="SemiBold"
+                                           VerticalAlignment="Center" Margin="0,0,12,0"/>
+                                <Border x:Name="ModeSwitchHost" Grid.Row="0" Grid.Column="1" MinWidth="264" Height="46" CornerRadius="13"
                                         Background="{StaticResource Inset}" BorderBrush="{StaticResource Line}"
-                                        BorderThickness="1" Padding="3" VerticalAlignment="Center">
+                                        BorderThickness="1" Padding="3" VerticalAlignment="Center" HorizontalAlignment="Left">
                                     <Grid>
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="*"/>
@@ -586,7 +732,7 @@
                                         </Button>
                                     </Grid>
                                 </Border>
-                                <TextBlock x:Name="ModeDescription" Grid.Row="1" Grid.Column="0" Grid.ColumnSpan="2"
+                                <TextBlock x:Name="ModeDescription" Grid.Row="2" Grid.Column="0" Grid.ColumnSpan="2"
                                            Margin="0,12,0,0" FontSize="12"
                                            Foreground="{StaticResource Muted}" TextWrapping="Wrap"
                                            Text="安全日常：受控桌面与浏览器自动化、隔离工作区与固定诊断。"/>
@@ -606,11 +752,11 @@
                                 <ColumnDefinition Width="Auto"/>
                                 <ColumnDefinition Width="*"/>
                             </Grid.ColumnDefinitions>
-                            <TextBlock Text="权限范围" FontSize="17" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                            <TextBlock x:Name="ScopeTitle" Text="权限范围" FontSize="17" FontWeight="SemiBold" VerticalAlignment="Center"/>
                             <CheckBox x:Name="ScopeOnlyToggle" Grid.Column="1" Style="{StaticResource SwitchToggle}" Margin="18,0,0,0"
                                       VerticalAlignment="Center"
                                       AutomationProperties.Name="关闭运行期弹窗（仅按已选范围静默执行）">
-                                <TextBlock Text="关闭运行期弹窗（仅按已选范围静默执行）" TextWrapping="Wrap" FontSize="13"/>
+                                <TextBlock x:Name="SilentPromptLabel" Text="关闭运行期弹窗（仅按已选范围静默执行）" TextWrapping="Wrap" FontSize="13"/>
                             </CheckBox>
                         </Grid>
                         <WrapPanel x:Name="ApprovalScopeChecks" Margin="0,14,0,0"/>

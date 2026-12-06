@@ -451,7 +451,7 @@ namespace GeminiMcpDesktop
         public string ReadConnectorStatus()
         {
             if (!LocalReady || current == null)
-                return "本机服务启动后显示请求诊断。";
+                return I18n.T("connector.start_hint");
             try
             {
                 var path = Path.Combine(Root, ".state", "connector-status.json");
@@ -465,7 +465,7 @@ namespace GeminiMcpDesktop
             catch (FormatException) { }
             catch (ArgumentException) { }
             catch (InvalidOperationException) { }
-            return "暂无本机诊断记录。";
+            return I18n.T("connector.none");
         }
 
         internal static string FormatConnectorStatus(Dictionary<string, object> values, DateTimeOffset startedUtc)
@@ -477,40 +477,40 @@ namespace GeminiMcpDesktop
                 !DateTimeOffset.TryParse(timestamp as string, CultureInfo.InvariantCulture, DateTimeStyles.None, out time) ||
                 time < startedUtc || time > DateTimeOffset.UtcNow.AddMinutes(1) ||
                 !values.TryGetValue("stage", out stage))
-                return "暂无本机诊断记录。";
+                return I18n.T("connector.none");
 
             values.TryGetValue("reason", out reason);
             string message;
             switch (stage as string)
             {
-                case "waiting": return "尚未收到可识别的 Gemini 请求。";
-                case "ingress": message = "请求已到达，正在处理。"; break;
+                case "waiting": return I18n.T("connector.waiting");
+                case "ingress": message = I18n.T("connector.ingress"); break;
                 case "mcp_response":
                     values.TryGetValue("tool_outcome", out toolOutcome);
                     switch (toolOutcome as string)
                     {
-                        case "success": message = "工具已执行，本机已响应。"; break;
-                        case "denied": message = "本机拒绝了工具操作。"; break;
-                        case "failed": message = "工具执行出错，本机已响应。"; break;
-                        case "not_executed": message = "工具未执行，本机已响应。"; break;
-                        case "unknown": message = "工具执行结果未知。"; break;
-                        default: message = "本机已发送 MCP 响应。"; break;
+                        case "success": message = I18n.T("connector.tool_success"); break;
+                        case "denied": message = I18n.T("connector.tool_denied"); break;
+                        case "failed": message = I18n.T("connector.tool_failed"); break;
+                        case "not_executed": message = I18n.T("connector.tool_not_executed"); break;
+                        case "unknown": message = I18n.T("connector.tool_unknown"); break;
+                        default: message = I18n.T("connector.tool_default"); break;
                     }
                     break;
-                case "disconnected": message = "客户端在响应结束前断开。"; break;
-                case "failed": message = "本机 MCP 响应出错。"; break;
+                case "disconnected": message = I18n.T("connector.resp_disconnected"); break;
+                case "failed": message = I18n.T("connector.resp_failed"); break;
                 case "rejected":
                     switch (reason as string)
                     {
-                        case "mcp_session_unavailable": message = "MCP 会话不可用。"; break;
+                        case "mcp_session_unavailable": message = I18n.T("connector.req_session_unavailable"); break;
                         case "origin":
-                        case "host": message = "请求来源未通过校验。"; break;
-                        case "bearer": message = "请求未通过身份验证。"; break;
-                        case "path": message = "请求地址不匹配。"; break;
-                        default: message = "本机 MCP 拒绝了请求。"; break;
+                        case "host": message = I18n.T("connector.req_host"); break;
+                        case "bearer": message = I18n.T("connector.req_bearer"); break;
+                        case "path": message = I18n.T("connector.req_path"); break;
+                        default: message = I18n.T("connector.req_default"); break;
                     }
                     break;
-                default: return "暂无本机诊断记录。";
+                default: return I18n.T("connector.none");
             }
             var status = values.TryGetValue("http_status", out http) && http is int &&
                 (int)http >= 100 && (int)http <= 599 ? " · HTTP " + ((int)http).ToString(CultureInfo.InvariantCulture) : "";
@@ -520,7 +520,7 @@ namespace GeminiMcpDesktop
         public string ReadPublicUrl()
         {
             if (!HasUrl)
-                throw new InvalidOperationException("尚未在这台电脑配置公网 MCP 地址。");
+                throw new InvalidOperationException(I18n.T("address.url_unconfigured"));
             try
             {
                 var origin = ReadOrigin();
@@ -551,27 +551,27 @@ namespace GeminiMcpDesktop
             }
             catch (CryptographicException)
             {
-                throw new InvalidOperationException("Windows 无法解密地址，请使用配置它的 Windows 用户。");
+                throw new InvalidOperationException(I18n.T("address.url_decrypt_user"));
             }
             catch (UnauthorizedAccessException)
             {
-                throw new InvalidOperationException("当前 Windows 用户无法读取地址配置。");
+                throw new InvalidOperationException(I18n.T("address.url_unreadable_user"));
             }
             catch (IOException)
             {
-                throw new InvalidOperationException("地址配置暂时无法读取，请稍后重试。");
+                throw new InvalidOperationException(I18n.T("address.url_unreadable_retry"));
             }
             catch (FormatException)
             {
-                throw new InvalidOperationException("MCP 地址未通过格式或网关校验。");
+                throw new InvalidOperationException(I18n.T("address.url_invalid"));
             }
             catch (ArgumentException)
             {
-                throw new InvalidOperationException("MCP 地址未通过格式或网关校验。");
+                throw new InvalidOperationException(I18n.T("address.url_invalid"));
             }
             catch (InvalidOperationException)
             {
-                throw new InvalidOperationException("MCP 地址未通过格式或网关校验。");
+                throw new InvalidOperationException(I18n.T("address.url_invalid"));
             }
         }
 
@@ -634,7 +634,7 @@ namespace GeminiMcpDesktop
             }
             catch (ExternalException)
             {
-                throw new InvalidOperationException("系统剪贴板正忙，请再试一次。");
+                throw new InvalidOperationException(I18n.T("address.clipboard_busy"));
             }
         }
 

@@ -1,8 +1,16 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
 [project]
-name = "gemini-computer-use"
-version = "1.7.5"
-description = "Windows Computer Use MCP on a dedicated loopback endpoint"
+name = "gemini-computer-use-mcp"
+version = "1.8.0"
+description = "Windows Computer Use MCP with Streamable HTTP + OAuth 2.1 and local stdio transport"
+readme = "README.md"
 requires-python = ">=3.13,<3.14"
+license = { text = "MIT" }
+authors = [{ name = "Sakura-0311" }]
+keywords = ["mcp", "windows", "computer-use", "automation", "oauth2"]
 dependencies = [
     "comtypes==1.5.0",
     "mcp==2.3.0",
@@ -16,6 +24,15 @@ dependencies = [
     "winrt-Windows.Storage.Streams; sys_platform == 'win32'",
 ]
 
+[project.urls]
+Homepage = "https://github.com/Sakura-0311/Gemini-computeruse"
+Repository = "https://github.com/Sakura-0311/Gemini-computeruse"
+Issues = "https://github.com/Sakura-0311/Gemini-computeruse/issues"
+
+[project.scripts]
+gemini-computer-use-mcp = "gemini_computer_use.__main__:main"
+gemini-computer-use = "gemini_computer_use.__main__:main"
+
 [project.optional-dependencies]
 browser = ["playwright==1.65.2"]
 ocr = ["rapidocr==3.10.0", "onnxruntime==1.32.0"]
@@ -24,8 +41,11 @@ capture = [
     "opencv-python-headless==5.1.0.95; sys_platform == 'win32' and platform_machine == 'AMD64'",
 ]
 
+[tool.hatch.build.targets.wheel]
+packages = ["src/gemini_computer_use"]
+
 [tool.uv]
-package = false
+package = true
 # Windows Capture imports cv2, which RapidOCR already supplies through the headless wheel.
 # New capture code uses Pillow for PNGs. Keep exactly one wheel providing cv2.
 exclude-dependencies = [

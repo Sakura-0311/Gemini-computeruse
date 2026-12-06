@@ -8,6 +8,7 @@ from pathlib import Path
 import secrets
 from threading import RLock
 import time
+from typing import Literal
 
 
 SESSION_MAX_TIMEOUT_SECONDS = 2 * 60 * 60
@@ -146,6 +147,8 @@ class WindowGrant:
     observation: dict | None = None
     background: bool = False
     application: tuple[str, str] | None = None
+    owner_agent_id: str | None = None
+    lease_mode: Literal["exclusive", "shared_read"] = "exclusive"
     semantic_observation: dict | None = field(default=None, repr=False)
     uia_snapshot: tuple | None = field(default=None, repr=False)
     display_topology: tuple | None = field(default=None, repr=False)
@@ -279,7 +282,8 @@ class WindowGrants:
     def issue(
         self, window: dict, transport: DesktopTransport, desktop_session: str, policy: AuthorizationPolicy,
         *, background: bool = False, application: tuple[str, str] | None = None,
-        display_topology: tuple | None = None,
+        display_topology: tuple | None = None, owner_agent_id: str | None = None,
+        lease_mode: Literal["exclusive", "shared_read"] = "exclusive",
     ) -> WindowGrant:
         latest = self.policy()
         if transport in self.recently_closed:
@@ -300,7 +304,8 @@ class WindowGrants:
         result = WindowGrant(
             secrets.token_urlsafe(24), desktop_session, transport, window, expires_at,
             bundled_actions=policy.actions_for_window(window, background), background=background,
-            application=application, display_topology=display_topology,
+            application=application, owner_agent_id=owner_agent_id, lease_mode=lease_mode,
+            display_topology=display_topology,
         )
         self.grants[result.token] = result
         return result

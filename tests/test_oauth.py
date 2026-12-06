@@ -20,6 +20,7 @@ from gemini_computer_use.oauth import (
     OAuthEndpoints,
     OAuthServer,
     PendingAuthorization,
+    default_oauth_clients_path,
 )
 from gemini_computer_use.server import create_app
 from gemini_computer_use.state import LocalState
@@ -51,6 +52,7 @@ class OAuthFlowTests(unittest.TestCase):
         self.addCleanup(self.controls.shutdown)
         self.pending_codes: list[PendingAuthorization] = []
         self.cimd_docs: dict[str, dict] = {}
+        self.clients_path = Path(self.tmp.name) / "oauth-clients.json"
         self.app = create_app(
             self.state,
             self.controls,
@@ -58,6 +60,7 @@ class OAuthFlowTests(unittest.TestCase):
             public_url=self.PUBLIC_URL,
             oauth_on_pending_code=self.pending_codes.append,
             oauth_cimd_fetcher=self._fetch_cimd,
+            oauth_clients_path=self.clients_path,
         )
         self.client = TestClient(self.app, base_url=f"http://127.0.0.1:{self.PORT}")
         self.client.__enter__()
@@ -382,13 +385,17 @@ class OAuthFlowTests(unittest.TestCase):
     def test_safe_mode_persists_refresh_tokens_but_full_mode_invalidates_on_restart(self):
         # Safe mode persistence across OAuthServer restart
         endpoints = OAuthEndpoints.from_public_url(self.PUBLIC_URL)
-        safe_server_1 = OAuthServer(endpoints, state=self.state, access_mode="safe", persist_tokens=True)
+        safe_server_1 = OAuthServer(
+            endpoints, state=self.state, access_mode="safe", persist_tokens=True, clients_path=self.clients_path
+        )
         resp = safe_server_1._issue_token_pair("c1", MCP_SCOPE, self.PUBLIC_URL, "fam1")
         refresh_tok = resp.body
         import json
         rt_val = json.loads(refresh_tok)["refresh_token"]
 
-        safe_server_2 = OAuthServer(endpoints, state=self.state, access_mode="safe", persist_tokens=True)
+        safe_server_2 = OAuthServer(
+            endpoints, state=self.state, access_mode="safe", persist_tokens=True, clients_path=self.clients_path
+        )
         refreshed = safe_server_2._exchange_refresh_token({"refresh_token": rt_val, "client_id": "c1"})
         self.assertEqual(refreshed.status_code, 200)
 
@@ -404,6 +411,7 @@ class OAuthFlowTests(unittest.TestCase):
             port=self.PORT + 1,
             public_url=self.PUBLIC_URL,
             oauth_on_pending_code=full_pending.append,
+            oauth_clients_path=self.clients_path,
         )
         with TestClient(full_app, base_url=f"http://127.0.0.1:{self.PORT + 1}") as full_client:
             reg = full_client.post("/register", json={"redirect_uris": ["http://127.0.0.1:9999/cb"]}).json()
@@ -452,6 +460,69 @@ class OAuthFlowTests(unittest.TestCase):
                 json={"jsonrpc": "2.0", "id": 2, "method": "ping"},
             )
             self.assertNotEqual(ephemeral_resp.status_code, 401)
+
+    def test_dcr_clients_persist_across_restart_and_split_authorize_logs(self):
+        self.assertTrue(default_oauth_clients_path().is_absolute())
+
+        redirect_uri = "https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-0c0a13baaefce5cf0470a592"
+        client_id = self._register_client(redirect_uri)
+        self.assertTrue(self.clients_path.is_file())
+
+        # Restart OAuthServer with a brand-new LocalState folder (simulating full-access ephemeral state dir)
+        new_state = LocalState(Path(self.tmp.name) / "restarted-state")
+        new_state.initialize()
+        new_controls = Controls(new_state)
+        self.addCleanup(new_controls.shutdown)
+        restarted_pending: list[PendingAuthorization] = []
+        restarted_app = create_app(
+            new_state,
+            new_controls,
+            port=self.PORT + 2,
+            public_url=self.PUBLIC_URL,
+            oauth_on_pending_code=restarted_pending.append,
+            oauth_clients_path=self.clients_path,
+        )
+        _, challenge = _pkce_pair()
+        with TestClient(restarted_app, base_url=f"http://127.0.0.1:{self.PORT + 2}") as restarted_client:
+            # Previously registered client_id works immediately without re-registering
+            ok_resp = restarted_client.get("/authorize", params={
+                "response_type": "code",
+                "client_id": client_id,
+                "redirect_uri": redirect_uri,
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+                "resource": self.PUBLIC_URL,
+                "scope": MCP_SCOPE,
+            })
+            self.assertEqual(ok_resp.status_code, 200)
+
+            # Unknown client_id -> invalid_client log & page
+            with self.assertLogs("gemini_computer_use.oauth", level="WARNING") as cm_client:
+                missing_resp = restarted_client.get("/authorize", params={
+                    "response_type": "code",
+                    "client_id": "gcu-client-missing",
+                    "redirect_uri": redirect_uri,
+                    "code_challenge": challenge,
+                    "code_challenge_method": "S256",
+                    "resource": self.PUBLIC_URL,
+                })
+            self.assertEqual(missing_resp.status_code, 400)
+            self.assertIn("invalid_client", missing_resp.text)
+            self.assertTrue(any("invalid_client" in line for line in cm_client.output))
+
+            # Mismatched redirect_uri -> invalid_redirect_uri log with diff & page
+            with self.assertLogs("gemini_computer_use.oauth", level="WARNING") as cm_redir:
+                bad_redir = restarted_client.get("/authorize", params={
+                    "response_type": "code",
+                    "client_id": client_id,
+                    "redirect_uri": redirect_uri + "/",
+                    "code_challenge": challenge,
+                    "code_challenge_method": "S256",
+                    "resource": self.PUBLIC_URL,
+                })
+            self.assertEqual(bad_redir.status_code, 400)
+            self.assertIn("invalid_redirect_uri", bad_redir.text)
+            self.assertTrue(any("invalid_redirect_uri" in line and "first_diff_at=" in line for line in cm_redir.output))
 
 
 if __name__ == "__main__":

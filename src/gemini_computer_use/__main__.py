@@ -4,28 +4,53 @@ import argparse
 import ctypes
 from ctypes import wintypes
 import json
+import logging
 import os
 from pathlib import Path
+import secrets
 import socket
 import sys
 import threading
 
 import uvicorn
 
-from . import SERVER_NAME
+from . import SERVER_NAME, VERSION
 from .approval import FULL_ACCESS_STOP_HOTKEY_LABEL, STOP_HOTKEY_LABEL, StopHotkey, confirm
 from .core import Controls
 from .endpoint import ENDPOINT
 from .full_access import FullAccess, load_settings, make_state_directory
+from .hub_daemon import (
+    build_hub_runtime_info,
+    clear_hub_runtime,
+    default_hub_runtime_path,
+    ensure_hub_daemon,
+    write_hub_runtime,
+)
 from .local_policy import initialize_policy, service_policy_path
-from .server import create_app
+from .oauth import default_user_data_dir
+from .server import create_app, create_stdio_server
 from .state import CLIENT_CREDENTIALS, LocalState
+from .stdio_bridge import run_stdio_bridge
+from .updater import (
+    can_trigger_update,
+    check_release_with_etag,
+    download_and_stage_release,
+    fetch_latest_release,
+    is_newer_version,
+    spawn_detached_updater,
+)
 from .windows import WindowsObserver, enable_per_monitor_dpi
 from .window_security import unelevated_operator
 
 
 def default_state_dir() -> Path:
-    return Path(__file__).resolve().parents[2] / ".state"
+    override = os.environ.get("GEMINI_MCP_STATE_DIR", "").strip()
+    if override:
+        return Path(override).expanduser().resolve()
+    repo_root = Path(__file__).resolve().parents[2]
+    if (repo_root / "pyproject.toml").is_file() or (repo_root / ".state").is_dir():
+        return repo_root / ".state"
+    return default_user_data_dir()
 
 
 def listen(endpoint: tuple[str, int] = ENDPOINT.loopback) -> socket.socket:
@@ -101,28 +126,75 @@ def serve_full_access(settings_path: Path | None) -> int:
     folder = make_state_directory(Path(os.environ["LOCALAPPDATA"]) / "GeminiComputerUse-FullAccess",
                                   activation, default_state_dir())
     state = LocalState(folder, startup_config=settings)
-    controls = Controls(state, full_access=activation)
+    controls = Controls(state, full_access=activation, enable_update_monitor=True)
     hotkey = StopHotkey(
         lambda: (controls.stop(), state.audit("local_hotkey_stop", "L0", "success", 0)),
         modifiers=0x4000, virtual_key=0x1B, label=FULL_ACCESS_STOP_HOTKEY_LABEL,
     )
     endpoint = ENDPOINT.loopback
+    hub_local_token = secrets.token_urlsafe(32)
+    runtime_path = default_hub_runtime_path()
     try:
         controls.hotkey_registered = hotkey.start()
         if not controls.hotkey_registered:
             raise ValueError(f"Full access requires {hotkey.label}. The hotkey could not be registered.")
-        app = create_app(state, controls, port=ENDPOINT.bind_port)
+        app = create_app(state, controls, port=ENDPOINT.bind_port, hub_local_token=hub_local_token)
         if not show_full_access_credential(activation) or controls.stopped.is_set():
             raise ValueError("Full access was cancelled before listening.")
         with listen(endpoint) as listener:
+            actual_port = listener.getsockname()[1]
             controls.warm_capture()
             controls.warm_ocr()
+            info = build_hub_runtime_info(
+                port=actual_port,
+                local_token=hub_local_token,
+                access_mode="full",
+                state_dir=state.folder,
+                db_path=controls.hub.db_path,
+            )
+            write_hub_runtime(info, runtime_path)
             print(f"{SERVER_NAME} · {ENDPOINT.local_url} · {hotkey.label}", flush=True)
             server = uvicorn.Server(uvicorn.Config(
-                app, host=ENDPOINT.bind_host, port=ENDPOINT.bind_port, proxy_headers=False, access_log=False,
+                app, host=ENDPOINT.bind_host, port=actual_port, proxy_headers=False, access_log=False,
                 server_header=False, timeout_keep_alive=5, timeout_graceful_shutdown=8,
             ))
             server.run(sockets=[listener])
+    finally:
+        clear_hub_runtime(runtime_path, pid=os.getpid(), local_token=hub_local_token)
+        hotkey.close()
+        controls.shutdown()
+    return 0
+
+
+def _env_truthy(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _env_hub_port() -> int | None:
+    raw = os.environ.get("GEMINI_MCP_HUB_PORT", "").strip()
+    if not raw:
+        return None
+    try:
+        return int(raw)
+    except ValueError:
+        return None
+
+
+def serve_stdio(*, no_bridge: bool = False, hub_port: int | None = None) -> int:
+    logging.basicConfig(stream=sys.stderr, level=logging.WARNING, force=False)
+    if not no_bridge and not _env_truthy("GEMINI_MCP_NO_HUB_BRIDGE"):
+        runtime_info = ensure_hub_daemon(port=hub_port if hub_port is not None else _env_hub_port())
+        return run_stdio_bridge(runtime_info)
+    state = LocalState(default_state_dir())
+    state.initialize()
+    policy_path = service_policy_path(state.folder)
+    initialize_policy(policy_path)
+    controls = Controls(state, enable_update_monitor=True)
+    controls.desktop.local_policy_path = policy_path
+    hotkey = StopHotkey(lambda: (controls.stop(), state.audit("local_hotkey_stop", "L0", "success", 0)))
+    try:
+        controls.hotkey_registered = hotkey.start()
+        create_stdio_server(state, controls).run("stdio")
     finally:
         hotkey.close()
         controls.shutdown()
@@ -132,13 +204,81 @@ def serve_full_access(settings_path: Path | None) -> int:
 def main() -> int:
     enable_per_monitor_dpi()
     parser = argparse.ArgumentParser(prog=SERVER_NAME)
-    parser.add_argument("command", choices=("serve", "doctor", "token", "client-token", "revoke-client"))
+    parser.add_argument(
+        "command",
+        nargs="?",
+        default="serve",
+        choices=("serve", "doctor", "token", "client-token", "revoke-client", "check-update", "update"),
+    )
+    parser.add_argument("--stdio", action="store_true", help="Run local MCP server over stdio instead of HTTP.")
+    parser.add_argument("--no-bridge", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--hub-daemon", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--hub-port", type=int, default=None, help=argparse.SUPPRESS)
     parser.add_argument("--client", choices=CLIENT_CREDENTIALS)
     parser.add_argument("--stop-on-stdin", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--access-mode", choices=("safe", "full"),
                         default=default_access_mode())
     parser.add_argument("--full-access-settings", type=Path)
+    parser.add_argument("--repo", help="GitHub repository (owner/repo) for release checks.")
+    parser.add_argument("--release-url", help=argparse.SUPPRESS)
+    parser.add_argument("--install-dir", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument("--restart-exe", help=argparse.SUPPRESS)
+    parser.add_argument("--restart-arg", action="append", default=[], help=argparse.SUPPRESS)
+    parser.add_argument("--control-activity", default="idle", help=argparse.SUPPRESS)
+    parser.add_argument("--yes", action="store_true", help="Apply update without interactive prompt.")
     args = parser.parse_args()
+    if args.stdio:
+        if (
+            args.command != "serve"
+            or args.access_mode == "full"
+            or args.stop_on_stdin
+            or args.client
+            or args.hub_daemon
+        ):
+            parser.error("--stdio requires standard safe-mode serve without HTTP/full-access flags.")
+        return serve_stdio(no_bridge=args.no_bridge, hub_port=args.hub_port)
+    if args.hub_daemon and (args.command != "serve" or args.access_mode == "full" or args.stop_on_stdin or args.client):
+        parser.error("--hub-daemon requires standard safe-mode serve.")
+    if args.command == "check-update":
+        info = check_release_with_etag(repo=args.repo, release_api_url=args.release_url)
+        print(json.dumps({
+            "current_version": VERSION,
+            "latest_version": info.get("latest_version"),
+            "update_available": bool(info.get("update_available", False)),
+            "release_url": info.get("release_url"),
+            "zip_url": info.get("zip_url"),
+            "sha256_url": info.get("sha256_url"),
+            "not_modified": bool(info.get("not_modified", False)),
+        }, ensure_ascii=False, indent=2))
+        return 0
+    if args.command == "update":
+        allowed, reason = can_trigger_update(args.control_activity)
+        if not allowed:
+            print(reason, file=sys.stderr)
+            return 2
+        release = fetch_latest_release(repo=args.repo, release_api_url=args.release_url)
+        if not is_newer_version(release.version, VERSION):
+            print(f"Already up to date (current={VERSION}, latest={release.version}).")
+            return 0
+        if not args.yes:
+            if not sys.stdin.isatty():
+                parser.error("Use --yes to apply updates non-interactively.")
+            answer = input(f"Update {SERVER_NAME} from {VERSION} to {release.version}? [y/N]: ").strip().lower()
+            if answer not in {"y", "yes"}:
+                print("Update cancelled.")
+                return 0
+        install_dir = (args.install_dir or Path(__file__).resolve().parents[2]).resolve()
+        staging_dir, payload_dir = download_and_stage_release(release)
+        spawn_detached_updater(
+            install_dir=install_dir,
+            staging_dir=staging_dir,
+            payload_dir=payload_dir,
+            target_pid=os.getpid(),
+            restart_exe=args.restart_exe,
+            restart_args=args.restart_arg,
+        )
+        print(f"Staged update {release.version}; exiting for safe replacement...")
+        return 0
     if args.access_mode == "full":
         if args.command != "serve" or args.client or args.stop_on_stdin:
             parser.error("Full access requires local serve and no legacy launcher options.")
@@ -185,10 +325,23 @@ def main() -> int:
         return 0
 
     state.initialize()
-    with listen() as listener:
+    requested_port = args.hub_port if args.hub_port is not None else _env_hub_port()
+    bind_port = ENDPOINT.bind_port if requested_port is None else int(requested_port)
+    try:
+        listener = listen((ENDPOINT.bind_host, bind_port))
+    except OSError:
+        if args.hub_daemon and requested_port is None:
+            listener = listen((ENDPOINT.bind_host, 0))
+        else:
+            raise
+
+    hub_local_token = secrets.token_urlsafe(32)
+    runtime_path = default_hub_runtime_path()
+    with listener:
+        actual_port = listener.getsockname()[1]
         policy_path = service_policy_path(state.folder)
         initialize_policy(policy_path)
-        controls = Controls(state)
+        controls = Controls(state, enable_update_monitor=True)
         controls.desktop.local_policy_path = policy_path
         controls.warm_capture()
         controls.warm_ocr()
@@ -196,10 +349,19 @@ def main() -> int:
         try:
             controls.hotkey_registered = hotkey.start()
             status = STOP_HOTKEY_LABEL if controls.hotkey_registered else "unavailable (use Ctrl+C)"
-            print(f"{SERVER_NAME} · {ENDPOINT.local_url} · emergency stop {status}", flush=True)
+            app = create_app(state, controls, port=actual_port, hub_local_token=hub_local_token)
+            info = build_hub_runtime_info(
+                port=actual_port,
+                local_token=hub_local_token,
+                access_mode="safe",
+                state_dir=state.folder,
+                db_path=controls.hub.db_path,
+            )
+            write_hub_runtime(info, runtime_path)
+            print(f"{SERVER_NAME} · http://{ENDPOINT.bind_host}:{actual_port}{ENDPOINT.path} · emergency stop {status}", flush=True)
             server = uvicorn.Server(uvicorn.Config(
-                create_app(state, controls, port=ENDPOINT.bind_port),
-                host=ENDPOINT.bind_host, port=ENDPOINT.bind_port, proxy_headers=False, access_log=False,
+                app,
+                host=ENDPOINT.bind_host, port=actual_port, proxy_headers=False, access_log=False,
                 server_header=False, timeout_keep_alive=5, timeout_graceful_shutdown=8,
             ))
             if args.stop_on_stdin:
@@ -207,6 +369,7 @@ def main() -> int:
                 threading.Thread(target=watch_launcher_input, args=(server, controls), daemon=True).start()
             server.run(sockets=[listener])
         finally:
+            clear_hub_runtime(runtime_path, pid=os.getpid(), local_token=hub_local_token)
             hotkey.close()
             controls.shutdown()
     return 0

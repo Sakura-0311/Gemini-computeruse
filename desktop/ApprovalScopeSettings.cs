@@ -11,18 +11,24 @@ namespace GeminiMcpDesktop
 {
     internal sealed class ApprovalScopeSettingsStore
     {
-        internal static readonly KeyValuePair<string, string>[] Scopes =
+        internal static KeyValuePair<string, string>[] Scopes
         {
-            Pair("window_grants", "窗口控制"),
-            Pair("app_launch", "启动应用"),
-            Pair("clipboard_read", "读取剪贴板"),
-            Pair("clipboard_write", "写入剪贴板"),
-            Pair("destructive_delete", "删除数据"),
-            Pair("sensitive_actions", "发送、支付、上传等敏感操作"),
-            Pair("browser", "浏览器"),
-            Pair("shell", "Shell 命令"),
-            Pair("filesystem", "文件操作"),
-        };
+            get
+            {
+                return new KeyValuePair<string, string>[]
+                {
+                    Pair("window_grants", I18n.T("scope.window_grants")),
+                    Pair("app_launch", I18n.T("scope.app_launch")),
+                    Pair("clipboard_read", I18n.T("scope.clipboard_read")),
+                    Pair("clipboard_write", I18n.T("scope.clipboard_write")),
+                    Pair("destructive_delete", I18n.T("scope.destructive_delete")),
+                    Pair("sensitive_actions", I18n.T("scope.sensitive_actions")),
+                    Pair("browser", I18n.T("scope.browser")),
+                    Pair("shell", I18n.T("scope.shell")),
+                    Pair("filesystem", I18n.T("scope.filesystem")),
+                };
+            }
+        }
 
         private readonly string root;
 

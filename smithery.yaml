@@ -1,0 +1,22 @@
+startCommand:
+  type: stdio
+  configSchema:
+    type: object
+    properties:
+      disableUpdateCheck:
+        type: boolean
+        default: false
+        description: Disable background GitHub Releases update checks.
+      geminiCuHome:
+        type: string
+        description: Optional absolute path to directory containing policy.json.
+    additionalProperties: false
+  commandFunction: |-
+    (config) => ({
+      command: "uvx",
+      args: ["gemini-computer-use-mcp@1.7.5", "--stdio"],
+      env: {
+        ...(config.disableUpdateCheck ? { GEMINI_MCP_DISABLE_UPDATE_CHECK: "1" } : {}),
+        ...(config.geminiCuHome ? { GEMINI_CU_HOME: config.geminiCuHome } : {})
+      }
+    })

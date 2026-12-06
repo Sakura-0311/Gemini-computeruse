@@ -5,6 +5,23 @@ import re
 
 
 _HINTS = {
+    "LOCK_HELD": (
+        "hub_lock",
+        "Another agent currently holds the required window or foreground_input lock. "
+        "Wait via hub_lock(action='acquire', wait_timeout_s=...) or coordinate via hub_mail.",
+    ),
+    "TASK_ALREADY_CLAIMED": (
+        "hub_task",
+        "Another agent already claimed or transitioned this task. List pending tasks via hub_task(action='list', status='pending').",
+    ),
+    "DEPENDENCIES_UNMET": (
+        "hub_task",
+        "Wait for the listed blocking tasks to finish using hub_task(action='wait', task_ids=..., mode='all') before claiming or dispatching.",
+    ),
+    "WORKTREE_DIRTY": (
+        "hub_task",
+        "Inspect, commit, or discard uncommitted changes in the worktree, or call hub_task(action='cleanup_worktree', force=true) to discard it.",
+    ),
     "LEASE_EXPIRED": ("get_status", "Call get_status, then select_window to establish a new lease."),
     "emergency_stop": ("local_restart", "Wait for a local restart before requesting another action."),
     "control_paused": ("local_resume", "Wait for someone at the computer to resume control, then take a fresh observation."),

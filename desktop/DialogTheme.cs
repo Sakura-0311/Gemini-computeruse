@@ -208,7 +208,7 @@ namespace GeminiMcpDesktop
                 Cursor = System.Windows.Input.Cursors.Arrow,
             };
             WindowChrome.SetIsHitTestVisibleInChrome(close, true);
-            AutomationProperties.SetName(close, "关闭");
+            AutomationProperties.SetName(close, I18n.T("app.close"));
             close.Click += delegate { window.Close(); };
 
             var header = new Grid { Height = 46 };

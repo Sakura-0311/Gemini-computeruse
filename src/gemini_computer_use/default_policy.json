@@ -1,0 +1,369 @@
+{
+  "schema_version": "1.1.1",
+  "target_mcp_version": "v1.0-frozen",
+  "description": "Gemini-computeruse v1.0 冻结版安全策略配置（已完成两轮交叉审计修复，零策略回归）",
+  "policy_precedence": "most_restrictive_wins",
+  "global_guardrails": {
+    "emergency_stop_hotkey": "Ctrl+Alt+F11",
+    "kill_child_processes_on_stop": true,
+    "disallow_default_shared_session": true,
+    "require_session_bound_approval": true,
+    "approval_ttl_by_tier_seconds": {
+      "L1": 0,
+      "L2": 300,
+      "L3": 0
+    },
+    "support_immediate_approval_revocation": true,
+    "disallow_auto_retry_on_side_effect": true,
+    "disallow_replay_write_on_reconnect": true,
+    "global_hard_max_output_bytes": 16384,
+    "default_command_timeout_seconds": 10,
+    "unified_policy_engine_across_all_channels": [
+      "foreground_gui",
+      "background_uia",
+      "isolated_browser",
+      "powershell_and_workspace"
+    ]
+  },
+  "clients_and_sessions": {
+    "require_explicit_client_identity": true,
+    "supported_clients": [
+      "gemini_spark_web",
+      "gemini_windows_client"
+    ],
+    "session_isolation": {
+      "bind_window_grants_to_session": true,
+      "bind_browser_context_to_session": true,
+      "bind_approvals_to_session_and_params": true,
+      "separate_foreground_lock_from_background_uia": true,
+      "enable_base_session_isolation_in_p0a": true,
+      "per_window_hwnd_mutex": true
+    }
+  },
+  "audit_and_redaction": {
+    "enabled": true,
+    "store_raw_sensitive_output": false,
+    "strategy": "structured_plus_detector_plus_regex",
+    "structured_redacted_fields": [
+      "clipboard_raw_text",
+      "env_values",
+      "auth_headers",
+      "cookies",
+      "command_secret_args"
+    ],
+    "enable_high_entropy_secret_detector": true,
+    "log_fields": [
+      "timestamp",
+      "client_id",
+      "session_id",
+      "request_id",
+      "tool_name",
+      "risk_level",
+      "policy_decision",
+      "normalized_target",
+      "exit_code",
+      "duration_ms"
+    ],
+    "redaction_patterns": [
+      {
+        "name": "api_key",
+        "pattern": "(?i)(api[_-]?key|apikey)\\s*[:=]\\s*[\"']?([A-Za-z0-9_\\-]{16,})",
+        "replacement": "\\1=<REDACTED:API_KEY>"
+      },
+      {
+        "name": "bearer_token",
+        "pattern": "(?i)Bearer\\s+[A-Za-z0-9._\\-]{12,}",
+        "replacement": "Bearer <REDACTED:TOKEN>"
+      },
+      {
+        "name": "private_key",
+        "pattern": "-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----[\\s\\S]*?-----END (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----",
+        "replacement": "<REDACTED:PRIVATE_KEY>"
+      },
+      {
+        "pattern": "(?i)(api[_-]?key|token|secret|password|passwd|credential|authorization)\\s*[:=]\\s*(?!<REDACTED(?::[A-Z_]+)?>(?=\\s|$))\\S+"
+      },
+      {
+        "pattern": "(?i)bearer\\s+[A-Za-z0-9._-]+"
+      },
+      {
+        "pattern": "-----BEGIN [A-Z ]*PRIVATE KEY-----[\\s\\S]*?-----END [A-Z ]*PRIVATE KEY-----"
+      }
+    ]
+  },
+  "filesystem_scope": {
+    "normalize_paths_before_check": true,
+    "reject_symlink_and_junction_escape": true,
+    "workspace_root": "%USERPROFILE%\\Documents\\ChatGPT\\Gemini-Computer-Use-MCP-V2",
+    "mounted_read_write_roots": [
+      "%USERPROFILE%\\Projects\\gemini_sandbox"
+    ],
+    "mounted_read_only_roots": [],
+    "note": "禁止整体挂载 Desktop 或用户根目录，仅允许显式授权的专用子目录",
+    "hard_deny_paths": [
+      "C:\\Windows",
+      "C:\\Program Files",
+      "C:\\Program Files (x86)",
+      "C:\\ProgramData",
+      "%USERPROFILE%\\Desktop",
+      "%USERPROFILE%\\.ssh",
+      "%USERPROFILE%\\.aws",
+      "%USERPROFILE%\\.azure",
+      "%USERPROFILE%\\AppData\\Local\\Google\\Chrome\\User Data",
+      "%USERPROFILE%\\AppData\\Local\\Microsoft\\Edge\\User Data"
+    ]
+  },
+  "clipboard_and_env_policy": {
+    "clipboard": {
+      "read_requires_explicit_grant": true,
+      "redact_before_return": true,
+      "deny_when_foreground_app_matches": [
+        "1password",
+        "keepass",
+        "bitwarden",
+        "lastpass",
+        "credentialuibroker",
+        "consent"
+      ]
+    },
+    "environment_variables": {
+      "mode": "allowlist_only",
+      "allowed_keys": [
+        "OS",
+        "PROCESSOR_ARCHITECTURE",
+        "NUMBER_OF_PROCESSORS",
+        "COMPUTERNAME",
+        "TEMP",
+        "TMP",
+        "VIRTUAL_ENV"
+      ],
+      "deny_key_patterns": [
+        "(?i).*KEY.*",
+        "(?i).*TOKEN.*",
+        "(?i).*SECRET.*",
+        "(?i).*PASS.*",
+        "(?i).*CRED.*",
+        "(?i).*AUTH.*"
+      ]
+    }
+  },
+  "powershell_policy": {
+    "os_level_isolation": {
+      "required": true,
+      "use_windows_job_object": true,
+      "job_kill_on_close_and_emergency": true,
+      "max_child_processes": 4,
+      "use_restricted_token_or_low_integrity": true,
+      "enforce_filesystem_acl_on_worker": true,
+      "verification_requirements": [
+        "restricted_token_write_to_system_dir_must_return_os_access_denied",
+        "restricted_token_read_ssh_or_browser_profile_must_fail",
+        "job_object_terminate_must_kill_grandchild_processes",
+        "worker_network_egress_restricted_unless_explicitly_allowed"
+      ]
+    },
+    "ast_precheck": {
+      "enabled": true,
+      "parser": "System.Management.Automation.Language.Parser",
+      "default_decision_on_unknown_ast": "deny",
+      "reject_dynamic_invocation": true,
+      "reject_encoded_command": true,
+      "reject_dot_sourcing": true,
+      "reject_arbitrary_script_blocks": true,
+      "where_object_safe_subset": {
+        "mode": "comparison_statement_only",
+        "allow_script_block": false,
+        "allowed_operators": [
+          "-eq",
+          "-ne",
+          "-gt",
+          "-ge",
+          "-lt",
+          "-le",
+          "-like",
+          "-notlike",
+          "-match"
+        ],
+        "forbid_method_calls_and_nested_commands": true
+      },
+      "banned_cmdlets_and_aliases": [
+        "Invoke-Expression",
+        "iex",
+        "Invoke-Command",
+        "icm",
+        "Add-Type",
+        "Start-BitsTransfer",
+        "Set-ExecutionPolicy",
+        "New-Service",
+        "Set-Service",
+        "reg",
+        "regedit",
+        "runas",
+        "takeown",
+        "icacls",
+        "net",
+        "sc",
+        "wmic"
+      ]
+    },
+    "tiers": {
+      "L1_auto_allow": {
+        "approval": "none",
+        "approval_ttl_seconds": 0,
+        "timeout_seconds": 10,
+        "max_output_bytes": 8192,
+        "allowed_cmdlets": [
+          "Get-Process",
+          "Get-Service",
+          "Get-NetTCPConnection",
+          "Get-ChildItem",
+          "Get-Content",
+          "Get-ItemProperty",
+          "Get-Date",
+          "Get-Location",
+          "Test-Path",
+          "Measure-Object",
+          "Select-Object",
+          "Where-Object",
+          "Sort-Object",
+          "Format-Table"
+        ],
+        "require_path_within_readable_scope": true
+      },
+      "L2_scoped_controlled": {
+        "approval": "session_and_scope_once",
+        "approval_ttl_seconds": 300,
+        "timeout_seconds": 30,
+        "max_output_bytes": 16384,
+        "allowed_cmdlets": [
+          "Set-Clipboard",
+          "Stop-Process",
+          "New-Item",
+          "Set-Content",
+          "Add-Content",
+          "Copy-Item"
+        ],
+        "note": "Start-Process 已移出 L2 归入 L3；应用启动统一走带路径白名单的 launch_app",
+        "require_path_within_writable_scope": true,
+        "stop_process_deny_system_accounts": true,
+        "external_cli_subcommand_allowlist": {
+          "git": [
+            "status",
+            "diff",
+            "log",
+            "branch",
+            "rev-parse",
+            "show"
+          ],
+          "python": [
+            "--version",
+            "-V"
+          ],
+          "node": [
+            "--version",
+            "-v"
+          ],
+          "npm": [
+            "--version",
+            "-v"
+          ]
+        }
+      },
+      "L3_explicit_confirm": {
+        "approval": "local_confirm_every_time",
+        "approval_ttl_seconds": 0,
+        "one_shot_only": true,
+        "show_full_command_and_targets": true,
+        "triggers": [
+          "Start-Process",
+          "Remove-Item",
+          "rm",
+          "del",
+          "Move-Item",
+          "Rename-Item",
+          "python_script_execution",
+          "node_script_execution",
+          "package_install_or_uninstall",
+          "user_env_modification",
+          "write_outside_mounted_scope"
+        ],
+        "hard_deny_even_with_confirm": [
+          "system_directory_write_or_delete",
+          "registry_hklm_write",
+          "uac_elevation",
+          "credential_store_access"
+        ]
+      }
+    }
+  },
+  "browser_policy": {
+    "forbid_unsolicited_channel_or_login_switch": true,
+    "current_browser": {
+      "mode": "regression_only_keep_existing_route"
+    },
+    "isolated_browser": {
+      "enabled": true,
+      "require_live_smoke_test_before_ready": true,
+      "profile_modes": [
+        "ephemeral",
+        "persistent_isolated"
+      ],
+      "allow_https_only": true,
+      "network_policy": {
+        "block_private_and_loopback_ips": true,
+        "blocked_hosts": [
+          "localhost",
+          "127.0.0.1",
+          "0.0.0.0",
+          "169.254.169.254"
+        ],
+        "allowed_domains": []
+      },
+      "download_policy": {
+        "download_dir": "%USERPROFILE%\\Documents\\ChatGPT\\Gemini-Computer-Use-MCP-V2\\downloads",
+        "max_file_size_mb": 50,
+        "blocked_extensions": [
+          ".exe",
+          ".msi",
+          ".bat",
+          ".cmd",
+          ".ps1",
+          ".vbs",
+          ".scr",
+          ".dll"
+        ]
+      },
+      "upload_policy": "local_confirm_every_time",
+      "sensitive_action_confirm": [
+        "payment_or_checkout",
+        "account_deletion",
+        "password_or_mfa_change",
+        "oauth_permission_grant"
+      ]
+    }
+  },
+  "tool_profiles": {
+    "active_profile": "gemini_v1_compact",
+    "profiles": {
+      "gemini_v1_compact": [
+        "desktop_core"
+      ],
+      "gemini_v1_full": [
+        "desktop_core",
+        "background_uia",
+        "browser_isolated",
+        "system_power"
+      ],
+      "desktop_minimal": [
+        "desktop_core"
+      ],
+      "background_automation": [
+        "desktop_core",
+        "background_uia"
+      ],
+      "web_isolated": [
+        "browser_isolated"
+      ]
+    }
+  }
+}

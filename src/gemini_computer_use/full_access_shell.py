@@ -1,7 +1,7 @@
 """Bounded unelevated Shell processes for a locally activated instance."""
 
 import base64
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
 import codecs
 import ctypes as ct
 from ctypes import wintypes as wt
@@ -10,7 +10,9 @@ import msvcrt
 import os
 from pathlib import Path
 import re
+import subprocess
 from subprocess import list2cmdline
+import tempfile
 from threading import Event, Lock, Thread
 import time
 
@@ -24,6 +26,14 @@ from .worker_job import WorkerJob
 _PTR = ct.c_void_p
 _SIZE = ct.c_size_t
 _OUTPUT_BYTES = 128 * 1024
+_PS_ENCODED_LIMIT_BYTES = 24 * 1024
+_PS_SCRIPT_MAX_CHARS = 128 * 1024
+_PS_UTF8_PREAMBLE = (
+    "$OutputEncoding = [Console]::InputEncoding = [Console]::OutputEncoding = "
+    "[System.Text.UTF8Encoding]::new($false); "
+    "try { chcp 65001 | Out-Null } catch {}\n"
+    "$ProgressPreference = 'SilentlyContinue';\n"
+)
 _initialize = _winapi(_kernel, "InitializeProcThreadAttributeList", wt.BOOL, _PTR, wt.DWORD, wt.DWORD,
                       ct.POINTER(_SIZE))
 _update = _winapi(_kernel, "UpdateProcThreadAttribute", wt.BOOL, _PTR, wt.DWORD, _SIZE, _PTR, _SIZE, _PTR, _PTR)
@@ -50,24 +60,56 @@ _ENVIRONMENT = {
 }
 
 
-def _command_line(engine: str, command: str, system: Path) -> tuple[Path, str]:
+def _prepare_command(engine: str, command: str, system: Path) -> tuple[Path, str, Path | None]:
     if not command.strip() or "\0" in command or engine not in {"cmd", "powershell"}:
         raise ActionRejected("Supply a supported Shell engine and nonempty command.", code="shell_input_invalid")
     if engine == "cmd":
         image = system / "System32/cmd.exe"
         line = list2cmdline([str(image)]) + ' /d /s /c "chcp 65001>nul & ' + command + '"'
-    else:
-        image = system / "System32/WindowsPowerShell/v1.0/powershell.exe"
-        script = (
-            "[Console]::OutputEncoding = $OutputEncoding = [Text.UTF8Encoding]::new(); "
-            "$ProgressPreference = 'SilentlyContinue';\n" + command
-        )
-        encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
-        line = list2cmdline([str(image), "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded])
-    maximum = 8191 if engine == "cmd" else 32766
-    if len(line.encode("utf-16-le")) // 2 > maximum:
+        if len(line.encode("utf-16-le")) // 2 > 8191:
+            raise ActionRejected("The Shell command exceeds the engine limit.", code="shell_input_invalid")
+        return image, line, None
+
+    image = system / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    script = _PS_UTF8_PREAMBLE + command
+    if len(script) > _PS_SCRIPT_MAX_CHARS:
         raise ActionRejected("The Shell command exceeds the engine limit.", code="shell_input_invalid")
-    return image, line
+    encoded_bytes = base64.b64encode(script.encode("utf-16-le"))
+    if len(encoded_bytes) < _PS_ENCODED_LIMIT_BYTES:
+        line = list2cmdline([
+            str(image), "-NoLogo", "-NoProfile", "-NonInteractive",
+            "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded_bytes.decode("ascii"),
+        ])
+        if len(line.encode("utf-16-le")) // 2 <= 32766:
+            return image, line, None
+
+    fd, raw_path = tempfile.mkstemp(prefix="gcu-ps-", suffix=".ps1")
+    temp_script = Path(raw_path)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(b"\xef\xbb\xbf" + script.encode("utf-8"))
+    except BaseException:
+        temp_script.unlink(missing_ok=True)
+        raise
+    line = list2cmdline([
+        str(image), "-NoLogo", "-NoProfile", "-NonInteractive",
+        "-ExecutionPolicy", "Bypass", "-File", str(temp_script),
+    ])
+    return image, line, temp_script
+
+
+def _taskkill_tree(pid: int, system: Path) -> None:
+    if pid <= 0 or os.name != "nt":
+        return
+    with suppress(OSError, subprocess.SubprocessError):
+        subprocess.run(
+            [str(system / "System32/taskkill.exe"), "/PID", str(pid), "/T", "/F"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=3,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
 
 
 def _environment(system: Path) -> ct.Array:
@@ -181,22 +223,26 @@ class ShellPool:
             raise ActionRejected("Shell execution requires an unelevated Windows operator token.",
                                  code="shell_token_denied")
         system = Path(os.environ["SystemRoot"])
-        image, line = _command_line(engine, command, system)
-        with self._gate:
-            if self._stopped or not live():
-                raise ActionRejected("The Shell task is no longer active.", code="operation_cancelled")
-            if self._current:
-                raise ActionRejected("A Shell command is already active.", code="operation_busy")
-            active = _Running(task, WorkerJob(memory_mib=self.memory_mib, process_limit=self.process_limit), Event())
-            self._current = active
+        image, line, temp_script = _prepare_command(engine, command, system)
         try:
-            return self._execute(active, image, line, cwd, system, timeout, live)
-        finally:
             with self._gate:
-                try:
-                    active.job.stop()
-                finally:
-                    self._current = None
+                if self._stopped or not live():
+                    raise ActionRejected("The Shell task is no longer active.", code="operation_cancelled")
+                if self._current:
+                    raise ActionRejected("A Shell command is already active.", code="operation_busy")
+                active = _Running(task, WorkerJob(memory_mib=self.memory_mib, process_limit=self.process_limit), Event())
+                self._current = active
+            try:
+                return self._execute(active, image, line, cwd, system, timeout, live)
+            finally:
+                with self._gate:
+                    try:
+                        active.job.stop()
+                    finally:
+                        self._current = None
+        finally:
+            if temp_script is not None:
+                temp_script.unlink(missing_ok=True)
 
     def _execute(self, active: _Running, image: Path, line: str, cwd: Path, system: Path, timeout: int, live) -> dict:
         started = time.monotonic()
@@ -268,15 +314,20 @@ class ShellPool:
             finally:
                 confirmed = False
                 if not assigned:
+                    if status == "timed_out":
+                        _taskkill_tree(info.pid, system)
                     _terminate(info.process, 1)
                     confirmed = _wait(info.process, 2000) == 0
                 else:
+                    if status == "timed_out":
+                        _taskkill_tree(info.pid, system)
                     try:
                         active.job.terminate()
                         confirmed = active.job.wait_for_exit(2)
                     except OSError:
                         pass
                     if not confirmed:
+                        _taskkill_tree(info.pid, system)
                         active.job.stop()
                 drained = [drain.finish() for drain in drains]
                 if not all(drained):

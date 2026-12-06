@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from functools import partial
 from hashlib import sha256
 import logging
+import os
 from pathlib import Path
 import re
 import secrets
@@ -22,6 +23,9 @@ from .browser import BrowserError, IsolatedBrowser
 from .browser_host_client import HostedBrowser, select_browser
 from .browser_executor import BrowserExecutors, IsolatedLease
 from .browser_routing import BrowserRoutes
+from .cli_dispatcher import CliDispatcher
+from .coordination import CoordinationHub
+from .oauth import default_user_data_dir
 from .tab_leases import TabError
 from .desktop import ActionRejected, Desktop, action_delta
 from .desktop_auth import ClientScope, DesktopAuthorizationError, DesktopTransport
@@ -34,6 +38,7 @@ from .phase_timing import PhaseTiming, current_timing
 from .recovery import recovery_text
 from .risk import is_high_risk_delete_action, is_sensitive_web_action
 from .state import LocalState
+from .updater import UpdateMonitor
 from .worker_job import WorkerJob, current_job
 from .windows import WindowsObservationError, WindowsObserver
 
@@ -73,13 +78,32 @@ def client_generation(token: str) -> str:
 
 class Controls:
     def __init__(self, state: LocalState, *, headless_browser: bool | None = None,
-                 full_access: FullAccess | None = None):
+                 full_access: FullAccess | None = None,
+                 enable_update_monitor: bool = False,
+                 update_state_path: Path | None = None,
+                 coordination_db_path: Path | None = None):
         self.state = state
         self.full_access = full_access
+        if coordination_db_path is None:
+            env_db = os.environ.get("GEMINI_MCP_COORDINATION_DB", "").strip()
+            if env_db:
+                coordination_db_path = Path(env_db).expanduser().resolve()
+            else:
+                resolved_state = state.folder.resolve()
+                prod_user = default_user_data_dir().resolve()
+                repo_state = (Path(__file__).resolve().parents[2] / ".state").resolve()
+                if resolved_state in {prod_user, repo_state} or resolved_state.parent.name == "GeminiComputerUse-FullAccess":
+                    coordination_db_path = prod_user / "coordination.db"
+                else:
+                    coordination_db_path = state.folder / "coordination.db"
+        self.hub = CoordinationHub(db_path=coordination_db_path)
+        self.dispatcher = CliDispatcher(self.hub)
+        self._session_aliases: dict[str, str] = {}
         approval_settings = ApprovalSettings.from_config(state.config)
         self.observer = WindowsObserver(state.optional_path("tesseract_path"))
         self.observer.full_access = full_access is not None
         self._close_ocr = self.observer.close_ocr
+        self._close_template_worker = self.observer.close_template_worker
         self.stopped = threading.Event()
         self.paused = threading.Event()
         self.cancelled = Cancellation()
@@ -90,6 +114,7 @@ class Controls:
             paused=self.paused, control_target=self._set_control_target, verify_client=self.verify_client,
             full_access=full_access, approval_settings=approval_settings,
         )
+        self.desktop.hub = self.hub
         self.files = WorkspaceFiles(
             state.folder / "workspace", self.desktop, scoped_approval=state.config.get("enable_scoped_approvals") is True,
             mounts=state.config.get("workspace_mounts"),
@@ -147,6 +172,15 @@ class Controls:
         self._discard_observations = False
         if isinstance(self.browser, HostedBrowser):
             self.browser.on_disconnect = self._schedule_browser_disconnect
+        self.update_monitor = UpdateMonitor(
+            enabled=enable_update_monitor,
+            state_config=state.config,
+            state_path=update_state_path,
+        )
+        self.update_monitor.start()
+
+    def update_status(self) -> dict:
+        return self.update_monitor.status_snapshot()
 
     def _private_worker_window(self, pid: int) -> bool:
         return self._worker_job.contains(pid) or bool(self.shell and self.shell.contains(pid))
@@ -253,6 +287,10 @@ class Controls:
             self._close_ocr()
         except Exception:
             logger.warning("Emergency stop: OCR worker cleanup did not confirm.")
+        try:
+            self._close_template_worker()
+        except Exception:
+            logger.warning("Emergency stop: template worker cleanup did not confirm.")
 
     def stop(self) -> None:
         with self._control_changed:
@@ -272,10 +310,15 @@ class Controls:
                 with self.desktop.authorizations.lock:
                     self.desktop.authorizations.task_grants.clear()
                     self.desktop.authorizations.grants.clear()
+                self.hub.set_emergency_stopped(True)
                 self._confirm_worker_job_cleanup()
             loop = self.loop
             self._control_changed.notify_all()
         if first_stop:
+            killed = self.dispatcher.stop_all(reason="emergency_stop")
+            if killed:
+                with suppress(OSError):
+                    self.state.audit("hub_dispatch_emergency_stop", "L0", "success", 0, detail=f"killed={killed}")
             if self.browser and loop:
                 with suppress(RuntimeError):
                     loop.call_soon_threadsafe(self._close_browser_when_idle)
@@ -304,9 +347,22 @@ class Controls:
                 self.active = self.loop.run_in_executor(self.worker, self._release_browser)
                 self._browser_cleanup_scheduled = True
 
+    def bind_session_alias(self, mcp_session_id: str, session_key: str) -> None:
+        if mcp_session_id and session_key and mcp_session_id != session_key:
+            with self._control_changed:
+                if len(self._session_aliases) >= 256:
+                    self._session_aliases.pop(next(iter(self._session_aliases)))
+                self._session_aliases[mcp_session_id] = session_key
+
     def close_desktop_transport(self, transport: str) -> None:
         """Revoke a confirmed closed transport and serialize its browser teardown."""
         self.desktop.authorizations.close_transport(transport)
+        alias = None
+        with self._control_changed:
+            alias = self._session_aliases.pop(transport, None)
+        for key in (f"mcp:{transport}", alias):
+            if key:
+                self.hub.unbind_session(key)
         if self.tab_bridge is not None:
             self.tab_bridge.leases.revoke(transport=transport)
             self.tab_bridge.leases.revoke(mcp_session=transport)
@@ -343,6 +399,7 @@ class Controls:
             if self.browser and not self._browser_cleanup_scheduled:
                 self.worker.submit(self._release_browser)
             self._control_changed.notify_all()
+        self.update_monitor.stop()
         try:
             if self.shell_worker is not None:
                 self.shell_worker.shutdown(wait=True, cancel_futures=False)
@@ -355,10 +412,23 @@ class Controls:
                 try:
                     self._close_ocr()
                 finally:
-                    self._worker_job.stop()
+                    try:
+                        self._close_template_worker()
+                    finally:
+                        try:
+                            self._worker_job.stop()
+                        finally:
+                            try:
+                                self.dispatcher.stop_all(reason="shutdown")
+                            finally:
+                                try:
+                                    self.hub.set_emergency_stopped(True)
+                                finally:
+                                    self.hub.close()
 
     async def run(self, name: str, risk: str, function, *args, transport: DesktopTransport = None,
-                  connector_tool: ExecutionReceipt | None = None, background: bool = False):
+                  connector_tool: ExecutionReceipt | None = None, background: bool = False,
+                  session_key: str | None = None, agent_id: str | None = None):
         if connector_tool is not None:
             connector_tool.name = name  # The caller is a registered server tool, not request data.
         with self._control_changed:
@@ -388,6 +458,7 @@ class Controls:
             request_cancel = threading.Event()
             operation = partial(
                 self._run, name, risk, function, args, transport, connector_tool, hwnd, request_cancel, shell_lane,
+                session_key, agent_id,
             )
             executor = self.shell_worker if shell_lane else self.background_worker if background else self.worker
             operation_future = self.loop.run_in_executor(executor, operation)
@@ -400,6 +471,7 @@ class Controls:
                 self._background_windows.add(hwnd)
             self._working = True
             self._control_changed.notify_all()
+        self.update_monitor.stop()
         try:
             return await asyncio.shield(operation_future)
         except asyncio.CancelledError:
@@ -424,12 +496,14 @@ class Controls:
 
     def _run(self, name: str, risk: str, function, args, transport,
              connector_tool: ExecutionReceipt | None, hwnd: int | None, request_cancel: threading.Event,
-             shell_lane: bool = False):
+             shell_lane: bool = False, session_key: str | None = None, agent_id: str | None = None):
         started = time.monotonic()
         result: ToolOutcome = "failed"
         dispatched = False
         client_id = transport.label if isinstance(transport, ClientScope) else None
         self.desktop.transport = transport
+        self.desktop.session_key = session_key or "local"
+        self.desktop.agent_id = agent_id
         self.cancelled.request.event = request_cancel
         job_token = current_job.set(self._worker_job)
         timing = PhaseTiming()
@@ -519,6 +593,8 @@ class Controls:
                 if result != "success":
                     rollback_start()
             self.desktop.transport = None
+            self.desktop.session_key = "local"
+            self.desktop.agent_id = None
             if connector_tool is not None and dispatched:
                 connector_tool.outcome = result
             try:
@@ -669,6 +745,10 @@ class Controls:
 
     def end_session(self, desktop_session: str) -> dict:
         result = self.desktop.end_session(desktop_session)
+        skey = self.desktop.session_key
+        aid = self.desktop.agent_id or self.hub.resolve_agent_id(skey)
+        if aid:
+            self.hub.release_implicit_locks(aid, resource="foreground_input")
         if self.tab_bridge is not None:
             self.tab_bridge.leases.revoke(task=desktop_session, transport=self.desktop.transport)
         if self.shell is not None:

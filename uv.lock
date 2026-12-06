@@ -214,9 +214,9 @@ wheels = [
 ]
 
 [[package]]
-name = "gemini-computer-use"
-version = "1.7.5"
-source = { virtual = "." }
+name = "gemini-computer-use-mcp"
+version = "1.8.0"
+source = { editable = "." }
 dependencies = [
     { name = "comtypes" },
     { name = "mcp" },

@@ -18,6 +18,7 @@ from unittest.mock import Mock, patch
 
 from desktop_smoke import Client, FixtureObserver
 from p0_rollback_smoke import baseline_runtime, stage
+from gemini_computer_use import VERSION
 from gemini_computer_use.application_policy import executable_identity, registered_image
 from gemini_computer_use.core import Controls, ExecutionError, ExecutionReceipt
 from gemini_computer_use.desktop import ActionRejected
@@ -85,7 +86,7 @@ class ProfileTests(unittest.TestCase):
                         client.tool("browser_real_tab_snapshot", denied=True, lease="missing-tab-lease-token")
                     client.request("DELETE")
                 self.assertFalse((root / "tab-native" / "instance.json").exists())
-        self.assertEqual(len(names[0]), 55)
+        self.assertEqual(len(names[0]), 60)
         self.assertEqual(names[1] - names[0], {
             "browser_real_tab_bind", "browser_real_tab_snapshot", "browser_real_tab_click", "browser_real_tab_release",
         })
@@ -116,14 +117,15 @@ class ProfileTests(unittest.TestCase):
                     if name != "gemini_v1_full":
                         client.tool("read_clipboard", denied=True, lease="unauthorized-window-lease")
                     else:
-                        self.assertEqual(len(actual), 55)
+                        self.assertEqual(len(actual), 60)
                         self.assertEqual(set(Counter(item["group"] for item in profile.catalog.values())),
                                          {"desktop_core", "background_uia", "browser_isolated", "system_power"})
                         client.tool("read_clipboard", denied=True, lease="unauthorized-window-lease")
                     if name == "gemini_v1_compact":
                         self.assertEqual(set(actual), {"get_status", "list_windows", "select_window", "observe_window",
                                                       "read_window_ocr", "click_element", "click", "batch_actions",
-                                                      "end_desktop_session"})
+                                                      "end_desktop_session", "agent_register", "hub_lock", "hub_mail",
+                                                      "hub_task", "hub_dispatch"})
                         client.tool("observe_window", denied=True, lease="expired-window-lease")
         self.assertLess(received["desktop_minimal"], received["background_automation"])
         self.assertLess(received["background_automation"], received["gemini_v1_full"])
@@ -146,7 +148,7 @@ class ProfileTests(unittest.TestCase):
             })
             profile = ToolProfile.load(state)
             enabled = {name for name in profile.catalog if profile.enabled(name)}
-            self.assertEqual(len(enabled), 12)
+            self.assertEqual(len(enabled), 17)
             self.assertTrue({"browser_run", "workspace_read", "workspace_write"} <= enabled)
             self.assertNotIn("paste_text", enabled)
 
@@ -210,7 +212,7 @@ class RollbackTests(unittest.TestCase):
                 client = Client(port, state.token())
                 self.assertEqual(client.tool("get_status")["version"], version)
                 names = {tool["name"] for tool in client.result("tools/list", {})["tools"]}
-                self.assertEqual(len(names), 52 if version == "0.8.0" else 55)
+                self.assertEqual(len(names), 52 if version == "0.8.0" else 60)
                 return names
 
             with stage(root, listener, runtime=p1) as (state, port):
@@ -220,9 +222,11 @@ class RollbackTests(unittest.TestCase):
                 original_registry = b'{"version":1,"profiles":[]}'
                 registry.write_bytes(original_registry)
             with stage(root, listener) as (state, port):
-                self.assertEqual(inventory(state, port, "1.7.5"),
+                self.assertEqual(inventory(state, port, VERSION),
                                  names | {"batch_actions", "browser_isolated_batch_actions",
-                                                       "browser_isolated_request_handoff"})
+                                                       "browser_isolated_request_handoff",
+                                                       "agent_register", "hub_lock", "hub_mail",
+                                                       "hub_task", "hub_dispatch"})
                 self.assertEqual(state.token_path.read_bytes(), credential)
                 self.assertEqual(registry.read_bytes(), original_registry)
             with stage(root, listener, runtime=p1) as (state, port):

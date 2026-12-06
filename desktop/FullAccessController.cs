@@ -71,11 +71,11 @@ namespace GeminiMcpDesktop
         internal int TunnelPort { get { return endpoint == null ? 0 : endpoint.TunnelPort; } }
         internal string LocalAddress
         {
-            get { return endpoint == null ? "未配置" : endpoint.BindHost + ":" + Port.ToString(System.Globalization.CultureInfo.InvariantCulture); }
+            get { return endpoint == null ? I18n.T("state.unconfigured") : endpoint.BindHost + ":" + Port.ToString(System.Globalization.CultureInfo.InvariantCulture); }
         }
         internal string TunnelDisplay
         {
-            get { return endpoint == null ? "未配置" : "SSH · " + TunnelPort.ToString(System.Globalization.CultureInfo.InvariantCulture); }
+            get { return endpoint == null ? I18n.T("state.unconfigured") : I18n.F("tile.tunnel_ssh_fmt", TunnelPort.ToString(System.Globalization.CultureInfo.InvariantCulture)); }
         }
 
         private static string ShimPath

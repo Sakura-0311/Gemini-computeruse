@@ -11,10 +11,14 @@ from .state import LocalState
 _GROUPS = frozenset({"desktop_core", "background_uia", "browser_isolated", "system_power"})
 REAL_TAB_PROFILE = "gemini_v1_real_tab"
 REAL_TAB_GROUP = "browser_real_tab"
-_ESSENTIAL = frozenset({"get_status", "get_audit_log", "emergency_stop", "end_desktop_session"})
+_ESSENTIAL = frozenset({
+    "get_status", "get_audit_log", "emergency_stop", "end_desktop_session",
+    "agent_register", "hub_lock", "hub_mail", "hub_task", "hub_dispatch",
+})
 _COMPACT = frozenset({
     "get_status", "list_windows", "select_window", "observe_window", "read_window_ocr",
     "click_element", "click", "batch_actions", "end_desktop_session",
+    "agent_register", "hub_lock", "hub_mail", "hub_task", "hub_dispatch",
 })
 _OPTIONAL = frozenset({"browser_run", "paste_text", "workspace_read", "workspace_write"})
 _TEMPLATE_NAME = re.compile(r"[a-z][a-z0-9_-]{0,31}\Z")

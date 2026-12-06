@@ -98,6 +98,9 @@ namespace GeminiMcpDesktop
         private static extern bool GetExitCodeProcess(IntPtr handle, out uint code);
 
         [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool SetConsoleOutputCP(uint codePageId);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool CloseHandle(IntPtr handle);
 
         private static bool HandleConsoleControl(uint controlType)
@@ -173,7 +176,13 @@ namespace GeminiMcpDesktop
                 waitingForAcknowledgment = true;
                 if (known && code != 0 && code != ControlCExit && !interrupted)
                 {
-                    Console.Error.WriteLine("Python exited with code {0}. Press Enter to close this window.", unchecked((int)code));
+                    try
+                    {
+                        SetConsoleOutputCP(65001);
+                        Console.OutputEncoding = Encoding.UTF8;
+                    }
+                    catch (Exception) { }
+                    Console.Error.WriteLine(I18n.F("app.shim_exit_prompt", unchecked((int)code)));
                     Console.ReadLine();
                 }
             }

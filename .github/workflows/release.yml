@@ -1,0 +1,164 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+  id-token: write
+
+jobs:
+  build-windows-and-wheel:
+    runs-on: windows-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Extract tag version
+        id: meta
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $ver = $tag.TrimStart('v', 'V')
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          "version=$ver" >> $env:GITHUB_OUTPUT
+
+      - name: Set up uv & Python 3.13
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.13"
+
+      - name: Build Gemini MCP.exe (.NET Framework x64)
+        shell: pwsh
+        run: |
+          .\desktop\build.ps1
+
+      - name: Build per-locale Windows release zips (9 languages)
+        shell: pwsh
+        run: |
+          .\scripts\build_release_zip.ps1 -Version "${{ steps.meta.outputs.version }}"
+          $expected = @('zh-CN', 'zh-TW', 'en-US', 'ja-JP', 'ko-KR', 'fr-FR', 'de-DE', 'it-IT', 'ru-RU')
+          foreach ($loc in $expected) {
+            $p = "dist\Gemini-Computer-Use-MCP-v${{ steps.meta.outputs.version }}-win64-$loc.zip"
+            if (-not (Test-Path -LiteralPath $p)) { throw "Missing expected locale archive: $p" }
+          }
+
+      - name: Build Python sdist and wheel
+        shell: pwsh
+        run: |
+          uv build --out-dir dist
+
+      - name: Generate SHA256SUMS.txt
+        shell: pwsh
+        run: |
+          $lines = Get-ChildItem -LiteralPath dist -File |
+            Where-Object { $_.Extension -in '.zip', '.whl', '.gz' } |
+            Sort-Object Name |
+            ForEach-Object {
+              $h = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+              "$h  $($_.Name)"
+            }
+          $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+          [System.IO.File]::WriteAllText((Join-Path (Resolve-Path dist).Path 'SHA256SUMS.txt'), ($lines -join "`n") + "`n", $utf8NoBom)
+          Get-Content -LiteralPath dist\SHA256SUMS.txt
+
+      - name: Run unit test smoke verification
+        shell: pwsh
+        run: |
+          uv sync --frozen --no-install-project
+          $env:PYTHONPATH = "src;tests;."
+          uv run --with pytest pytest tests/test_oauth.py tests/test_updater.py tests/test_template_match.py tests/test_stdio_and_registry.py tests/test_i18n_and_packaging.py -v
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-dist
+          path: dist/*
+
+  publish-github-release:
+    needs: build-windows-and-wheel
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: release-dist
+          path: dist
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/*.zip
+            dist/*.zip.sha256
+            dist/*.whl
+            dist/*.tar.gz
+            dist/SHA256SUMS.txt
+          generate_release_notes: true
+          body: |
+            ### Multi-Language Windows Packages (9 Locales)
+
+            Pick the package matching your preferred default UI language (all packages include the full 9-language runtime switcher inside `Gemini MCP.exe` and verify cleanly against `SHA256SUMS.txt`):
+
+            | Language | Locale | Windows Release ZIP |
+            | --- | --- | --- |
+            | 简体中文 | `zh-CN` | [`Gemini-Computer-Use-MCP-v${{ needs.build-windows-and-wheel.outputs.version }}-win64-zh-CN.zip`](https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/Gemini-Computer-Use-MCP-v${{ needs.build-windows-and-wheel.outputs.version }}-win64-zh-CN.zip) |
+            | 繁體中文 | `zh-TW` | [`Gemini-Computer-Use-MCP-v${{ needs.build-windows-and-wheel.outputs.version }}-win64-zh-TW.zip`](https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/Gemini-Computer-Use-MCP-v${{ needs.build-windows-and-wheel.outputs.version }}-win64-zh-TW.zip) |
+            | English | `en-US` | [`Gemini-Computer-Use-MCP-v${{ needs.build-windows-and-wheel.outputs.version }}-win64-en-US.zip`](https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/Gemini-Computer-Use-MCP-v${{ needs.build-windows-and-wheel.outputs.version }}-win64-en-US.zip) |
+            | 日本語 | `ja-JP` | [`Gemini-Computer-Use-MCP-v${{ needs.build-windows-and-wheel.outputs.version }}-win64-ja-JP.zip`](https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/Gemini-Computer-Use-MCP-v${{ needs.build-windows-and-wheel.outputs.version }}-win64-ja-JP.zip) |
+            | 한국어 | `ko-KR` | [`Gemini-Computer-Use-MCP-v${{ needs.build-windows-and-wheel.outputs.version }}-win64-ko-KR.zip`](https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/Gemini-Computer-Use-MCP-v${{ needs.build-windows-and-wheel.outputs.version }}-win64-ko-KR.zip) |
+            | Français | `fr-FR` | [`Gemini-Computer-Use-MCP-v${{ needs.build-windows-and-wheel.outputs.version }}-win64-fr-FR.zip`](https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/Gemini-Computer-Use-MCP-v${{ needs.build-windows-and-wheel.outputs.version }}-win64-fr-FR.zip) |
+            | Deutsch | `de-DE` | [`Gemini-Computer-Use-MCP-v${{ needs.build-windows-and-wheel.outputs.version }}-win64-de-DE.zip`](https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/Gemini-Computer-Use-MCP-v${{ needs.build-windows-and-wheel.outputs.version }}-win64-de-DE.zip) |
+            | Italiano | `it-IT` | [`Gemini-Computer-Use-MCP-v${{ needs.build-windows-and-wheel.outputs.version }}-win64-it-IT.zip`](https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/Gemini-Computer-Use-MCP-v${{ needs.build-windows-and-wheel.outputs.version }}-win64-it-IT.zip) |
+            | Русский | `ru-RU` | [`Gemini-Computer-Use-MCP-v${{ needs.build-windows-and-wheel.outputs.version }}-win64-ru-RU.zip`](https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/Gemini-Computer-Use-MCP-v${{ needs.build-windows-and-wheel.outputs.version }}-win64-ru-RU.zip) |
+
+            ### Python / `--stdio` Install
+
+            - PyPI: `pip install gemini-computer-use-mcp` or `uvx --from gemini-computer-use-mcp gemini-computer-use-mcp --stdio`
+            - All checksums (`.zip`, `.whl`, `.tar.gz`) are verified in [`SHA256SUMS.txt`](https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/SHA256SUMS.txt).
+
+  publish-pypi:
+    needs: build-windows-and-wheel
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: release-dist
+          path: dist
+
+      - name: Publish to PyPI (OIDC Trusted Publishing)
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist
+
+  publish-mcp-registry:
+    needs: [publish-github-release, publish-pypi]
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install mcp-publisher CLI
+        run: |
+          curl -fsSL "https://github.com/modelcontextprotocol/registry/releases/latest/download/mcp-publisher_linux_amd64.tar.gz" -o mcp-publisher.tar.gz
+          tar -xzf mcp-publisher.tar.gz mcp-publisher
+          chmod +x mcp-publisher
+          sudo mv mcp-publisher /usr/local/bin/mcp-publisher
+
+      - name: Validate and publish server.json to Official MCP Registry
+        run: |
+          mcp-publisher validate server.json
+          mcp-publisher login github-oidc
+          mcp-publisher publish

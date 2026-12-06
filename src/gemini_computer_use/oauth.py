@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from hashlib import sha256
 import html
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -40,6 +41,47 @@ MAX_ACTIVE_TOKENS = 512
 _CODE_CHALLENGE_RE = re.compile(r"^[A-Za-z0-9_-]{43,128}$")
 _CODE_VERIFIER_RE = re.compile(r"^[A-Za-z0-9\-._~]{43,128}$")
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+_logger = logging.getLogger(__name__)
+
+
+def default_user_data_dir() -> Path:
+    """Return the fixed user data directory isolated from program binaries."""
+    local_app_data = os.environ.get("LOCALAPPDATA")
+    base = Path(local_app_data) if local_app_data else (Path.home() / "AppData" / "Local")
+    return (base / "GeminiComputerUseMCP").resolve()
+
+
+def default_oauth_clients_path() -> Path:
+    """Return a fixed absolute path for persisted DCR client registrations."""
+    return (default_user_data_dir() / "oauth-clients.json").resolve()
+
+
+def _atomic_write_bytes(path: Path, data: bytes) -> None:
+    """Atomically write bytes to path using a temp file and os.replace."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.parent / f".{path.name}.{os.getpid()}.{secrets.token_hex(8)}.tmp"
+    try:
+        with tmp.open("xb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _describe_uri_diff(expected: str, actual: str) -> str:
+    """Return a concise character-level mismatch summary for two URIs."""
+    if expected == actual:
+        return "exact_match"
+    limit = min(len(expected), len(actual))
+    first_diff = next((i for i in range(limit) if expected[i] != actual[i]), limit)
+    return (
+        f"first_diff_at={first_diff} "
+        f"(expected_len={len(expected)}, actual_len={len(actual)}, "
+        f"expected_tail={expected[max(0, first_diff - 8):first_diff + 24]!r}, "
+        f"actual_tail={actual[max(0, first_diff - 8):first_diff + 24]!r})"
+    )
 
 
 @dataclass(frozen=True)
@@ -233,6 +275,9 @@ class OAuthClient:
     token_endpoint_auth_method: str = "none"
     client_secret_hash: str | None = None
     is_cimd: bool = False
+    grant_types: tuple[str, ...] = ("authorization_code", "refresh_token")
+    response_types: tuple[str, ...] = ("code",)
+    client_id_issued_at: int = 0
 
 
 @dataclass
@@ -315,6 +360,7 @@ class OAuthServer:
         state: LocalState | None = None,
         access_mode: str = "safe",
         persist_tokens: bool = True,
+        clients_path: Path | None = None,
         cimd_fetcher: Callable[[str], dict] | None = None,
         on_pending_code: Callable[[PendingAuthorization], None] | None = None,
     ) -> None:
@@ -322,6 +368,7 @@ class OAuthServer:
         self.state = state
         self.access_mode = access_mode
         self.persist_tokens = persist_tokens and state is not None
+        self._clients_path = (clients_path or default_oauth_clients_path()).resolve()
         self.cimd_fetcher = cimd_fetcher or default_cimd_fetcher
         self.on_pending_code = on_pending_code
         self._lock = threading.Lock()
@@ -332,6 +379,7 @@ class OAuthServer:
         self._access_tokens: OrderedDict[str, AccessTokenRecord] = OrderedDict()
         self._refresh_tokens: OrderedDict[str, RefreshTokenRecord] = OrderedDict()
         self._used_refresh_tokens: OrderedDict[str, str] = OrderedDict()
+        self._load_persisted_clients()
         if self.persist_tokens:
             self._load_persisted_refresh_tokens()
 
@@ -539,21 +587,26 @@ class OAuthServer:
             client_secret = f"gcu-secret-{secrets.token_urlsafe(24)}"
             secret_hash = sha256(client_secret.encode("ascii")).hexdigest()
 
+        issued_at = int(time.time())
         client = OAuthClient(
             client_id=client_id,
             redirect_uris=redirect_uris,
             client_name=client_name,
             token_endpoint_auth_method=auth_method,
             client_secret_hash=secret_hash,
+            grant_types=tuple(grant_types),
+            response_types=tuple(response_types),
+            client_id_issued_at=issued_at,
         )
         with self._lock:
             if len(self._clients) >= MAX_REGISTERED_CLIENTS:
                 self._clients.popitem(last=False)
             self._clients[client_id] = client
+            self._save_persisted_clients_locked()
 
         response_body: dict = {
             "client_id": client_id,
-            "client_id_issued_at": int(time.time()),
+            "client_id_issued_at": issued_at,
             "redirect_uris": list(redirect_uris),
             "grant_types": grant_types,
             "response_types": response_types,
@@ -578,8 +631,29 @@ class OAuthServer:
         requested_scope = params.get("scope", MCP_SCOPE).strip() or MCP_SCOPE
 
         client = self._resolve_client(client_id)
-        if client is None or not redirect_uri or redirect_uri not in client.redirect_uris:
-            return self._render_error_page("无效的客户端或回调地址 (invalid_client / invalid_redirect_uri)")
+        if client is None:
+            with self._lock:
+                registered_count = len(self._clients)
+            msg = (
+                f"[OAuth] /authorize 校验失败: invalid_client "
+                f"(未找到 client_id={client_id!r}, 当前已注册客户端数={registered_count})"
+            )
+            _logger.warning(msg)
+            print(msg, flush=True)
+            return self._render_error_page("无效的客户端 (invalid_client)")
+        if not redirect_uri or redirect_uri not in client.redirect_uris:
+            diffs = [
+                f"{reg!r}: {_describe_uri_diff(reg, redirect_uri)}"
+                for reg in client.redirect_uris
+            ]
+            msg = (
+                f"[OAuth] /authorize 校验失败: invalid_redirect_uri "
+                f"(client_id={client_id!r}, 收到 redirect_uri={redirect_uri!r}, "
+                f"已注册列表={list(client.redirect_uris)!r}, 逐字比对差异={diffs})"
+            )
+            _logger.warning(msg)
+            print(msg, flush=True)
+            return self._render_error_page("无效的回调地址 (invalid_redirect_uri)")
 
         def error_redirect(code: str, desc: str) -> RedirectResponse:
             target = _append_query_params(redirect_uri, {
@@ -844,6 +918,94 @@ class OAuthServer:
             "scope": scope,
         })
 
+    def _save_persisted_clients_locked(self) -> None:
+        try:
+            items = [
+                {
+                    "client_id": rec.client_id,
+                    "redirect_uris": list(rec.redirect_uris),
+                    "client_name": rec.client_name,
+                    "token_endpoint_auth_method": rec.token_endpoint_auth_method,
+                    "client_secret_hash": rec.client_secret_hash,
+                    "grant_types": list(rec.grant_types),
+                    "response_types": list(rec.response_types),
+                    "client_id_issued_at": rec.client_id_issued_at,
+                }
+                for rec in self._clients.values()
+                if not rec.is_cimd
+            ]
+            payload = {"schema_version": 1, "clients": items}
+            raw = json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
+            _atomic_write_bytes(self._clients_path, raw)
+        except OSError as exc:
+            _logger.warning("[OAuth] 保存 DCR 客户端持久化文件失败 (%s): %s", self._clients_path, exc)
+
+    def _load_persisted_clients(self) -> None:
+        sources: list[Path] = []
+        if self._clients_path.is_file():
+            sources.append(self._clients_path)
+        if self._clients_path == default_oauth_clients_path():
+            local_app_data = os.environ.get("LOCALAPPDATA")
+            base = Path(local_app_data) if local_app_data else (Path.home() / "AppData" / "Local")
+            legacy_global = (base / "GeminiComputerUse" / "oauth-clients.json").resolve()
+            if legacy_global.is_file() and legacy_global != self._clients_path:
+                sources.append(legacy_global)
+            if self.state is not None:
+                legacy_state = (self.state.folder / "oauth-clients.json").resolve()
+                if legacy_state.is_file() and legacy_state != self._clients_path:
+                    sources.append(legacy_state)
+        if not sources:
+            return
+        migrated = False
+        for src in sources:
+            try:
+                data = json.loads(src.read_text(encoding="utf-8"))
+                items = data.get("clients", []) if isinstance(data, dict) else []
+                if not isinstance(items, list):
+                    continue
+                with self._lock:
+                    for item in items:
+                        if not isinstance(item, dict):
+                            continue
+                        client_id = item.get("client_id")
+                        raw_uris = item.get("redirect_uris")
+                        if not isinstance(client_id, str) or not client_id or not isinstance(raw_uris, list) or not raw_uris:
+                            continue
+                        if client_id in self._clients:
+                            continue
+                        try:
+                            redirect_uris = tuple(validate_redirect_uri(u) for u in raw_uris)
+                        except ValueError:
+                            continue
+                        auth_method = item.get("token_endpoint_auth_method", "none")
+                        if auth_method not in {"none", "client_secret_post"}:
+                            continue
+                        grant_types = item.get("grant_types", ["authorization_code", "refresh_token"])
+                        response_types = item.get("response_types", ["code"])
+                        client_name = item.get("client_name")
+                        if not isinstance(client_name, str) or not client_name.strip():
+                            client_name = "MCP Client"
+                        rec = OAuthClient(
+                            client_id=client_id,
+                            redirect_uris=redirect_uris,
+                            client_name=client_name.strip()[:120],
+                            token_endpoint_auth_method=auth_method,
+                            client_secret_hash=item.get("client_secret_hash"),
+                            grant_types=tuple(grant_types) if isinstance(grant_types, list) else ("authorization_code", "refresh_token"),
+                            response_types=tuple(response_types) if isinstance(response_types, list) else ("code",),
+                            client_id_issued_at=int(item.get("client_id_issued_at", 0) or 0),
+                        )
+                        if len(self._clients) >= MAX_REGISTERED_CLIENTS and client_id not in self._clients:
+                            self._clients.popitem(last=False)
+                        self._clients[client_id] = rec
+                        if src != self._clients_path:
+                            migrated = True
+            except (OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
+                _logger.warning("[OAuth] 读取 DCR 客户端持久化文件失败 (%s): %s", src, exc)
+        if migrated:
+            with self._lock:
+                self._save_persisted_clients_locked()
+
     def _persist_path(self) -> Path | None:
         return self.state.folder / "oauth-refresh.dpapi" if self.state is not None else None
 
@@ -852,7 +1014,6 @@ class OAuthServer:
         if path is None or self.state is None:
             return
         try:
-            self.state.folder.mkdir(parents=True, exist_ok=True)
             now = time.time()
             items = [
                 {
@@ -868,7 +1029,7 @@ class OAuthServer:
                 if rec.expires_at > now
             ]
             raw = json.dumps(items).encode("utf-8")
-            path.write_bytes(dpapi(raw, protect=True))
+            _atomic_write_bytes(path, dpapi(raw, protect=True))
         except OSError:
             pass
 

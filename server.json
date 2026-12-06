@@ -1,0 +1,57 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.Sakura-0311/gemini-computer-use-mcp",
+  "title": "Gemini Computer Use MCP",
+  "description": "Windows Computer Use MCP server with window-scoped desktop automation, isolated Chromium, WinRT/RapidOCR, pure-.NET NCC template matching, OAuth 2.1 Streamable HTTP, and stdio transport.",
+  "version": "1.8.0",
+  "repository": {
+    "url": "https://github.com/Sakura-0311/Gemini-computeruse",
+    "source": "github"
+  },
+  "packages": [
+    {
+      "registryType": "pypi",
+      "identifier": "gemini-computer-use-mcp",
+      "version": "1.8.0",
+      "runtimeHint": "uvx",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "--stdio",
+          "description": "Start the local Windows MCP server over standard input/output."
+        }
+      ],
+      "environmentVariables": [
+        {
+          "name": "GEMINI_MCP_DISABLE_UPDATE_CHECK",
+          "description": "Set to 1 or true to disable background GitHub Releases update checks.",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "GEMINI_CU_HOME",
+          "description": "Optional absolute directory override for local approval policy.json.",
+          "isRequired": false,
+          "isSecret": false
+        }
+      ]
+    }
+  ],
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "http://127.0.0.1:8001/mcp",
+      "headers": [
+        {
+          "name": "Authorization",
+          "description": "Bearer token (OAuth 2.1 PKCE access token or local DPAPI credential).",
+          "isRequired": true,
+          "isSecret": true
+        }
+      ]
+    }
+  ]
+}

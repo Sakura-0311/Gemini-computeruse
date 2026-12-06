@@ -572,6 +572,7 @@ class WindowsObserver:
 
         self._tesseract = tesseract_path
         self._ocr_worker: OcrWorker | None = None
+        self._template_worker = None
         self.capture_worker = CaptureWorker()
         self.full_access = False
 
@@ -585,6 +586,10 @@ class WindowsObserver:
     def close_ocr(self) -> None:
         if self._ocr_worker is not None:
             self._ocr_worker.close()
+
+    def close_template_worker(self) -> None:
+        if self._template_worker is not None:
+            self._template_worker.close()
 
     def is_interactive(self) -> bool:
         if not _session_active() or _object_name(_window_station()) != "winsta0":
@@ -1366,6 +1371,25 @@ class WindowsObserver:
             **({"image_region": region} if region is not None else {}),
             **coverage,
         }
+
+    def match_template(
+        self, image: bytes, meta: dict, template_bytes: bytes, *,
+        threshold: float = 0.80, scales: list[float] | None = None, cancelled=None,
+    ) -> dict:
+        """Run pure .NET two-stage NCC template matching on the authorized window capture."""
+        from .template_match import TemplateMatchError, TemplateMatcherWorker, map_match_coordinates
+
+        if self._template_worker is None:
+            self._template_worker = TemplateMatcherWorker()
+        try:
+            raw = self._template_worker.match(
+                image, template_bytes, threshold=threshold, scales=scales, cancelled=cancelled,
+            )
+        except TemplateMatchError as error:
+            raise WindowsObservationError(error.code, str(error)) from error
+        except OSError as error:
+            raise WindowsObservationError("template_match_failed", "The local template matcher could not run.") from error
+        return map_match_coordinates(raw, meta)
 
     @staticmethod
     def _run_tesseract(engine: Path, language: str, image: bytes) -> bytes:

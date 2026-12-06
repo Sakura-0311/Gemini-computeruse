@@ -22,7 +22,7 @@ TASK_MINUTES = 15
 _BROWSER_SETTINGS = {
     "browser_allowed_hosts": list, "browser_headless": bool, "browser_channel": str,
     "browser_upstream_proxy": str, "allow_browser_visibility_override": bool,
-    "allowed_origins": list, "trace_mcp_transport": bool,
+    "allowed_origins": list, "trace_mcp_transport": bool, "disable_update_check": bool,
 }
 SHELL_LIMITS = {
     "shell_job_memory_mib": (1024, 256, 8192),
@@ -133,7 +133,8 @@ def protected_paths(activation: FullAccess, instance_folder: Path) -> tuple[Path
     project = Path(__file__).absolute().parents[2]
     local_state = Path(os.environ["LOCALAPPDATA"])
     paths = [project, local_state / "GeminiComputerUse-FullAccess", instance_folder,
-             local_state / "GeminiComputerUse", local_state / "GeminiComputerUseV2"]
+             local_state / "GeminiComputerUse", local_state / "GeminiComputerUseMCP",
+             local_state / "GeminiComputerUseV2"]
     policy_home = os.environ.get("GEMINI_CU_HOME")
     if policy_home and Path(policy_home).is_absolute():
         paths.append(Path(policy_home))
