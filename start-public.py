@@ -309,6 +309,40 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
+def _response_is_oauth_challenge(response) -> bool:
+    challenge = response.headers.get("WWW-Authenticate", "") if getattr(response, "headers", None) else ""
+    return getattr(response, "code", None) == 401 and "bearer" in challenge.lower()
+
+
+def _oauth_metadata_candidates(endpoint: str) -> list[str]:
+    parsed = urlsplit(endpoint)
+    origin = f"{parsed.scheme}://{parsed.netloc}"
+    path = parsed.path.rstrip("/")
+    candidates = []
+    if path:
+        candidates.append(f"{origin}/.well-known/oauth-protected-resource{path}")
+    candidates.append(f"{origin}/.well-known/oauth-protected-resource")
+    return candidates
+
+
+def _probe_oauth_protected_resource(opener, endpoint: str) -> bool:
+    for metadata_url in _oauth_metadata_candidates(endpoint):
+        request = Request(metadata_url, method="GET", headers={"Accept": "application/json"})
+        try:
+            with opener.open(request, timeout=5) as response:
+                if getattr(response, "status", getattr(response, "code", None)) != 200:
+                    continue
+                raw = response.read(65_537)
+            if len(raw) > 65_536:
+                continue
+            payload = json.loads(raw)
+            if isinstance(payload, dict) and "resource" in payload:
+                return True
+        except (OSError, HTTPException, ValueError, TypeError):
+            continue
+    return False
+
+
 def gateway_is_ready(endpoint: str, access_mode: str = "safe") -> bool:
     routes = [build_opener(ProxyHandler({}), NoRedirect)]
     if getproxies().get("https"):
@@ -324,7 +358,7 @@ def gateway_is_ready(endpoint: str, access_mode: str = "safe") -> bool:
             except (OSError, HTTPException, ValueError):
                 continue
             try:
-                if response.code == 401 and "Bearer" in response.headers.get("WWW-Authenticate", ""):
+                if _response_is_oauth_challenge(response):
                     return True
             finally:
                 response.close()
@@ -355,6 +389,14 @@ def gateway_is_ready(endpoint: str, access_mode: str = "safe") -> bool:
             reply = json.loads(data)
             if reply["id"] == 1 and version in reply["result"]["supportedVersions"]:
                 return True
+        except HTTPError as error:
+            try:
+                if _response_is_oauth_challenge(error):
+                    return True
+                if error.code in {401, 404, 405} and _probe_oauth_protected_resource(opener, endpoint):
+                    return True
+            finally:
+                error.close()
         except (OSError, HTTPException, KeyError, TypeError, ValueError):
             continue
     return False
